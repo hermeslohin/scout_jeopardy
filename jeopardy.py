@@ -1306,6 +1306,13 @@ button.green{background:#11a84a}button.red{background:#d22}button.grey{backgroun
 #ovQ.scoring #qscore{display:flex}
 #qclose{display:none;gap:3vw;margin:1vh 0 0;justify-content:center;flex-wrap:wrap}
 #ovQ.closest #qclose{display:flex}
+/* in-page dialogs: browser confirm()/prompt() would knock the board out of full screen and freeze it */
+#ovAsk{position:fixed;inset:0;background:rgba(0,0,20,.72);display:none;align-items:center;justify-content:center;z-index:100}
+#ovAsk.show{display:flex}
+#ovAsk .askbox{background:#000a6b;border:.4vh solid var(--gold);border-radius:2vh;padding:4vh 5vw;max-width:70vw;text-align:center;box-shadow:0 1vh 4vh #000}
+#askMsg{font-size:3.6vh;margin-bottom:3vh;line-height:1.3}
+#askIn{font-size:3.4vh;padding:.3em .5em;border-radius:.4em;border:0;width:30vw;text-align:center;margin-bottom:3vh;display:none}
+#ovAsk .askbtns{display:flex;gap:2vw;justify-content:center}#ovAsk .askbtns button{font-size:3vh;padding:.3em 1.4em}
 #qwrite{display:none;gap:2vw;margin:1vh 0 0;justify-content:center;width:94vw}
 #ovQ.write #qwrite{display:flex}
 #qwrite .wc{background:rgba(0,0,0,.35);border-radius:1.2vh;padding:.8vh 1.6vw;flex:1;max-width:45vw;text-align:left}
@@ -1404,7 +1411,7 @@ input{font-family:var(--head);font-size:3.5vh;padding:.3em .5em;border-radius:.4
 <div id="board"></div>
 <div id="foot"><span class="join">Buzzers: <b>__JOIN__</b> &middot; Code: <b class="room"></b></span><span id="conn"></span><span class="sp"></span>
   <span>Buzzers open when a clue appears &middot; A / L = keyboard buzz &middot; F11 = full screen</span>
-  <button id="bQR">Join QR</button><button id="bMascot"></button><button id="bFinal">Final Jeopardy</button><button id="bNew" class="grey">New game</button></div>
+  <button id="bFS" class="hide" title="Back to full screen">&#x26F6; Full screen</button><button id="bQR">Join QR</button><button id="bMascot"></button><button id="bFinal">Final Jeopardy</button><button id="bNew" class="grey">New game</button></div>
 
 <div class="ov show" id="ovSetup">
   <div id="title"><div class="t1">__UNITUP__</div><div class="t2" style="font-size:11vh">JEOPARDY!</div></div>
@@ -1458,6 +1465,8 @@ input{font-family:var(--head);font-size:3.5vh;padding:.3em .5em;border-radius:.4
     <button id="bFAns">Show correct answer</button><button class="grey" id="bFBack">Back to board</button></div>
 </div>
 
+<div id="ovAsk"><div class="askbox"><div id="askMsg"></div><input id="askIn" maxlength="40" autocomplete="off">
+ <div class="askbtns"><button class="gold" id="askYes">OK</button><button class="grey" id="askNo">Cancel</button></div></div></div>
 <div id="mascot" title="__BOT__ (click to make him dance)"><div id="mbub"></div>
 <svg viewBox="0 0 120 160" xmlns="http://www.w3.org/2000/svg" aria-label="__BOT__">
  <defs><filter id="mglowf" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="1.6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
@@ -1495,6 +1504,14 @@ input{font-family:var(--head);font-size:3.5vh;padding:.3em .5em;border-radius:.4
 const TOKEN="__TOKEN__",DEF_TEAMS=__TEAMSJSON__;
 let lastTick=-1,roomShown='',S=null,P=null,busy=false,AC=null,ddTeam=null,gridKey='',lastCheer=null,qKey='',cnt=[null,null],fcnt=[0,0];
 const $=id=>document.getElementById(id);
+let askDone=null;
+function ask(msg,opts){opts=opts||{};return new Promise(res=>{if(askDone)askDone(null);
+ $('askMsg').textContent=msg;const inp=$('askIn');inp.style.display=opts.input?'inline-block':'none';inp.value=opts.value===undefined?'':opts.value;
+ $('askNo').style.display=opts.noCancel?'none':'';$('ovAsk').classList.add('show');
+ askDone=v=>{askDone=null;$('ovAsk').classList.remove('show');res(v)};
+ setTimeout(()=>{if(opts.input){inp.focus();inp.select()}else $('askYes').focus()},30)})}
+function okBox(msg){return ask(msg,{noCancel:true})}
+function askText(msg,val){return ask(msg,{input:true,value:val}).then(v=>v===true?$('askIn').value:null)}
 function ac(){try{if(!AC)AC=new(window.AudioContext||window.webkitAudioContext)();if(AC.state==='suspended')AC.resume();}catch(e){}return AC}
 function tone(f,d,type,vol,when){const c=ac();if(!c)return;when=when||0;const o=c.createOscillator(),g=c.createGain();o.type=type||'square';o.frequency.value=f;
  const t=c.currentTime+when;g.gain.setValueAtTime(vol||.2,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g);g.connect(c.destination);o.start(t);o.stop(t+d+.05)}
@@ -1737,34 +1754,41 @@ function renderF(){
 // buttons
 document.querySelectorAll('.adj button').forEach(b=>b.onclick=()=>api('score',{team:+b.dataset.t,delta:+b.dataset.d}));
 for(const t of [0,1]){
- $('t'+t).querySelector('.tname').onclick=()=>{const n=prompt('Patrol name:',S.names[t]);if(n){const ns=S.names.slice();ns[t]=n;api('names',{names:ns})}};
- $('t'+t).querySelector('.tscore').onclick=()=>{const n=prompt('Set '+S.names[t]+' score to:',S.scores[t]);if(n!==null&&n.trim()!==''&&!isNaN(+n))api('setscore',{team:t,score:Math.round(+n)})};
+ $('t'+t).querySelector('.tname').onclick=async()=>{const n=await askText('Patrol name:',S.names[t]);if(n){const ns=S.names.slice();ns[t]=n;api('names',{names:ns})}};
+ $('t'+t).querySelector('.tscore').onclick=async()=>{const n=await askText('Set '+S.names[t]+' score to:',S.scores[t]);if(n!==null&&n.trim()!==''&&!isNaN(+n))api('setscore',{team:t,score:Math.round(+n)})};
  $('dd'+t).onclick=()=>{ddTeam=t;renderDD()};
  $('n'+t).oninput=()=>{$('n'+t).dataset.touched=1};
 }
 $('bStart').onclick=async()=>{await api('names',{names:[$('n0').value.trim()||DEF_TEAMS[0],$('n1').value.trim()||DEF_TEAMS[1]]});api('start');
  if(document.documentElement.requestFullscreen)document.documentElement.requestFullscreen().catch(()=>{})};
+function goFS(){if(document.documentElement.requestFullscreen&&!document.fullscreenElement)document.documentElement.requestFullscreen().catch(()=>{})}
+$('bFS').onclick=goFS;
+setInterval(()=>{const fs=!!document.fullscreenElement||innerHeight>=screen.height-2;$('bFS').classList.toggle('hide',fs||!document.documentElement.requestFullscreen)},1000);
 $('bQR').onclick=()=>$('ovQR').classList.add('show');$('ovQR').onclick=()=>$('ovQR').classList.remove('show');
 $('bMascot').onclick=()=>api('mascot',{on:!S.mascot_on});
-$('bFinal').onclick=()=>{if(confirm('Start FINAL JEOPARDY now?'))api('final_start')};
-$('bNew').onclick=()=>{if(confirm('Start a NEW GAME? Scores go back to 0 and questions.txt is re-loaded.')){ddTeam=null;['n0','n1'].forEach(i=>delete $(i).dataset.touched);api('newgame')}};
+$('bFinal').onclick=async()=>{if(await ask('Start FINAL JEOPARDY now?'))api('final_start')};
+$('bNew').onclick=async()=>{if(await ask('Start a NEW GAME? Scores go back to 0 and questions.txt is re-loaded.')){ddTeam=null;['n0','n1'].forEach(i=>delete $(i).dataset.touched);api('newgame')}};
 $('bOpen').onclick=()=>api('open');
-$('bWShow').onclick=()=>{const q=S.q,teams=q.dd?[q.dd_team]:[0,1];if(teams.some(t=>q.written[t]===null)&&!confirm('Not every patrol has sent answers. Show them anyway?'))return;api('write_show')};
-$('bCRev').onclick=()=>{const q=S.q;if(q&&q.guess.some(g=>g===null)&&!confirm('Not every patrol has sent a number. Reveal anyway?'))return;api('closest_reveal')};
+$('bWShow').onclick=async()=>{const q=S.q,teams=q.dd?[q.dd_team]:[0,1];if(teams.some(t=>q.written[t]===null)&&!await ask('Not every patrol has sent answers. Show them anyway?'))return;api('write_show')};
+$('bCRev').onclick=async()=>{const q=S.q;if(q&&q.guess.some(g=>g===null)&&!await ask('Not every patrol has sent a number. Reveal anyway?'))return;api('closest_reveal')};
 $('bRight').onclick=()=>{SND.right();api('correct')};
 $('bWrong').onclick=()=>{SND.wrong();api('wrong')};
 $('bShow').onclick=()=>api('show');
-$('bApply').onclick=()=>{const q=S.q;if(!q)return;
- if(q.kind==='tie'){const teams=q.dd?[q.dd_team]:[0,1];if(teams.some(t=>cnt[t]===null)&&!confirm('Not every patrol is marked PASS or FAIL. Unmarked counts as FAIL. Apply anyway?'))return}
+$('bApply').onclick=async()=>{const q=S.q;if(!q)return;
+ if(q.kind==='tie'){const teams=q.dd?[q.dd_team]:[0,1];if(teams.some(t=>cnt[t]===null)&&!await ask('Not every patrol is marked PASS or FAIL. Unmarked counts as FAIL. Apply anyway?'))return}
  const c=[cnt[0]||0,cnt[1]||0];const any=(q.dd?[q.dd_team]:[0,1]).some(t=>c[t]>0);
  if(!any)SND.wrong();ddTeam=null;api('apply',{counts:c})};
 $('mascot').onclick=()=>api('cheer_test',{team:S?S.control:0});
 $('bBack').onclick=()=>{ddTeam=null;api('back')};
 $('bPut').onclick=()=>{ddTeam=null;api('putback')};
-$('bDD').onclick=()=>{const w=$('ddw').value;if(w===''){alert('Type the wager first');return}api('dd_set',{team:ddTeam,wager:+w})};
+$('bDD').onclick=()=>{const w=$('ddw').value;if(w===''){okBox('Type the wager first');return}api('dd_set',{team:ddTeam,wager:+w})};
 $('bFClue').onclick=()=>api('final_clue');$('bFRev').onclick=()=>api('final_reveal');$('bFAns').onclick=()=>api('final_answer');
 $('bFBack').onclick=()=>api('to_board');
+$('askYes').onclick=()=>{if(askDone)askDone(true)};$('askNo').onclick=()=>{if(askDone)askDone(false)};
+$('ovAsk').onclick=e=>{if(e.target.id==='ovAsk'&&askDone&&$('askNo').style.display!=='none')askDone(false)};
+$('askIn').addEventListener('keydown',e=>{if(e.key==='Enter'&&askDone)askDone(true);else if(e.key==='Escape'&&askDone)askDone(false)});
 document.addEventListener('keydown',e=>{
+ if(askDone){if(e.key==='Enter'){e.preventDefault();askDone(true)}else if(e.key==='Escape'&&$('askNo').style.display!=='none')askDone(false);return}
  if(e.target.tagName==='INPUT'||!S)return;
  const k=e.key.toLowerCase();
  if(e.code==='Space'){e.preventDefault();if(S.phase==='question')api('open')}
