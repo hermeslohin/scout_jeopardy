@@ -4,7 +4,7 @@ A **Jeopardy!-style quiz game for Scouts BSA troops and Cub Scout packs**. The g
 
 - One file (`jeopardy.py`). It needs **only Python**: nothing to install, no account, no internet.
 - You write the questions in a plain text file (`questions.txt`).
-- Phones join by scanning a QR code on the board. If you don't have phones, use the keyboard (**A** and **L** keys).
+- Phones join by scanning a QR code on the board. A **6-character room code** keeps strangers out. If you don't have phones, use the keyboard (**A** and **L** keys).
 - Question types: normal buzz-in, **list** (partial credit), **tie-it** (knot tying with a picture), **closest wins** (number guess), a Daily Double and Final Jeopardy.
 - A dancing robot mascot, **Scoutbot**, cheers for correct answers.
 
@@ -37,7 +37,7 @@ A **Jeopardy!-style quiz game for Scouts BSA troops and Cub Scout packs**. The g
    - Windows: double-click `jeopardy.py`. If that doesn't work, open *Command Prompt* in the folder and type `python jeopardy.py`.
    - Mac / Linux: open *Terminal* in the folder and type `python3 jeopardy.py`.
 4. The board opens in your browser. Press **F11** for full screen.
-5. **Phones:** players scan the QR code on the start screen, or type the address shown under it. Each phone taps its team's name. One phone per team is plenty.
+5. **Phones:** players scan the QR code on the start screen, which has the room code built in. Or they can type the address shown next to it and then enter the **room code** (6 letters/numbers, also shown at the bottom of the board). Each phone then taps its team's name. One phone per team is plenty.
 6. Click **START GAME**.
 
 Keep the black window open while you play. Closing it stops the game.
@@ -184,8 +184,8 @@ This star sits almost exactly above the North Pole | Polaris (the North Star)
 - **Final Jeopardy:** each team types a wager on its phone. Click **Show clue**, the teams type their answers, then click **Lock answers & reveal**, **Reveal** each team and mark Correct or Wrong. If a team has no phone, type its wager and answer on the board.
 - **Fixing a score:** hover over a score for the −100/+100 buttons, or click the score to type the right number.
 - **Mascot: ON/OFF** turns the dancing robot on or off. Click the robot to make him dance any time.
-- **Join QR** shows the QR code again for late arrivals.
-- **New game** resets the scores and reloads `questions.txt`.
+- **Join QR** shows the QR code and room code again for late arrivals.
+- **New game** resets the scores, reloads `questions.txt` and makes a **new room code**. Phones from the last game are asked for the new code (or can scan the QR again).
 - **Keys:** **A** and **L** are keyboard buzzers for the two teams, and **F11** is full screen.
 
 **On the phones:** tap the big button to buzz. For number and Final questions, type the answer and tap **Send**. Tap **switch** at the top to change teams.
@@ -200,8 +200,8 @@ When the environment variable **`HOST_KEY`** is set, the game runs in **hosted m
 
 - The **board asks for the host key** (a password) once. The browser then remembers it for 30 days.
 - Every host action (opening clues, scoring, New game and so on) needs the key. Without it, those actions are refused.
-- The phone page (`/buzz`) needs no key, but phones can only buzz and send answers.
-- Requests are size- and rate-limited, and wrong-key attempts are slowed down.
+- The phone page (`/buzz`) needs no key, but it needs the **room code** shown on the board, which changes every New game. Phones can only buzz and send answers.
+- Requests are size- and rate-limited, and wrong keys and wrong room codes are slowed down.
 
 ### Setup
 
@@ -262,6 +262,9 @@ Each category needs exactly 5 lines in the form `value | clue | answer`, and the
 
 **The port is already in use.**
 On a laptop, the game tries the next ports automatically (8650, 8651…). Use the address shown in the black window. In Docker, choose another port: `./deploy.sh <url> 8650`.
+
+**A phone keeps asking for the room code.**
+The code changes every time the host clicks **New game**. Type the code shown at the bottom of the board (letters are not case-sensitive), or scan the QR code again. After several wrong codes, wait a minute and try again.
 
 **The phones don't make a sound.**
 Phone browsers only play sound after the first tap. Tap the screen once after joining.

@@ -498,6 +498,31 @@ G = {}
 PHONES = {}   # cid -> (team, last_seen)
 
 
+ROOM_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"   # no 0/O, 1/I/L - easy to read off a projector
+ROOM = ""
+QR_CACHE = {}
+
+
+def new_room():
+    """Pick a fresh 6-character room code. Phones need it to join; it changes every New game."""
+    global ROOM
+    ROOM = "".join(secrets.choice(ROOM_CHARS) for _ in range(6))
+    return ROOM
+
+
+def room_ok(code):
+    return bool(ROOM) and hmac.compare_digest(str(code or "").strip().upper()[:12].encode(), ROOM.encode())
+
+
+def qr_now():
+    """QR code for the join link with the current room code built in."""
+    url = join_url() + "?room=" + ROOM
+    if url not in QR_CACHE:
+        QR_CACHE.clear()
+        QR_CACHE[url] = qr_svg(url)
+    return QR_CACHE[url]
+
+
 def reset_game(keep_names=True):
     cats, final, warnings, unit, teams = load_questions()
     old_teams = G.get("teams", list(DEFAULT_NAMES))
@@ -732,11 +757,14 @@ def host_action(a, d):
         G["phase"], G["q"], G["buzz"] = "board", None, new_buzz("locked")
     elif a == "newgame":
         reset_game()
+        new_room()
+        PHONES.clear()
 
 
 def host_state():
     q = G["q"]
     out = {k: G[k] for k in ("names", "scores", "used", "phase", "control", "mascot_on", "cheer", "warnings")}
+    out["room"] = ROOM
     out["cats"] = [{"name": c["name"], "values": [x["value"] for x in c["clues"]]} for c in G["cats"]]
     b = dict(G["buzz"])
     out["buzz"] = b
@@ -865,6 +893,7 @@ LIMITS = {       # kind: (per second, burst). A whole troop on one Wi-Fi shares 
     "state": (120, 240),
     "buzz": (40, 80),
     "login": (5 / 60.0, 5),   # about 5 tries a minute per address
+    "room": (10 / 60.0, 30),  # wrong room codes: 30 (a troop's phones after New game), then 10 a minute
     "other": (30, 60),
 }
 LOGIN_FAILS = []          # timestamps of failed logins from anywhere (global brake)
@@ -964,6 +993,16 @@ class Handler(BaseHTTPRequestHandler):
             ip = ip[7:]
         return ip in OWN or ip.startswith("127.")
 
+    def bad_room(self, code):
+        """None if the room code is right, else send 403 (or 429 after too many wrong codes)."""
+        if room_ok(code):
+            return None
+        if not allow("room", self.client()):
+            self.send(429, '{"error":"room","msg":"Too many wrong codes - wait a minute"}')
+        else:
+            self.send(403, '{"error":"room","msg":"Wrong room code"}')
+        return True
+
     def host_api_ok(self, token):
         if HOSTED:
             return self.cookie_ok()
@@ -1025,11 +1064,17 @@ class Handler(BaseHTTPRequestHandler):
             if self.command != "HEAD":
                 self.wfile.write(data)
         elif u.path == "/qr.svg":
-            self.send(200, QR_SVG, "image/svg+xml")
+            if not self.is_host():                      # the QR holds the room code: board only
+                return self.send(403, '{"error":"host only"}')
+            self.send(200, qr_now(), "image/svg+xml")
         elif u.path == "/api/state":
             want_host = "host" in qs or "token" in qs
             if want_host and not self.host_api_ok(qs.get("token", [""])[0]):
                 return self.send(401, '{"error":"host key needed"}')
+            if not want_host:
+                bad = self.bad_room(qs.get("room", [""])[0])
+                if bad:
+                    return bad
             with LOCK:
                 if want_host:
                     s = host_state()
@@ -1049,7 +1094,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urllib.parse.urlparse(self.path).path
-        kind = "buzz" if u in ("/api/buzz", "/api/final", "/api/guess") else "other"
+        kind = "buzz" if u in ("/api/buzz", "/api/final", "/api/guess", "/api/join") else "other"
         if u != "/api/login" and not allow(kind, self.client()):
             return self.send(429, '{"error":"slow down"}')
         try:
@@ -1074,6 +1119,11 @@ class Handler(BaseHTTPRequestHandler):
             secure = "; Secure" if self.headers.get("X-Forwarded-Proto", "").lower() == "https" else ""
             return self.send(200, '{"ok":true}', extra=[("Set-Cookie", "%s=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict%s"
                                                          % (COOKIE, COOKIE_VAL, secure))])
+        if u in ("/api/buzz", "/api/final", "/api/guess", "/api/join"):
+            if self.bad_room(d.get("room")):
+                return
+            if u == "/api/join":
+                return self.send(200, '{"ok":true}')
         if u == "/api/host" and not self.host_api_ok(d.get("token")):
             return self.send(401 if HOSTED else 403, '{"error":"host only"}')
         cid = str(d.get("cid", ""))[:40]
@@ -1260,6 +1310,7 @@ input{font-family:var(--head);font-size:3.5vh;padding:.3em .5em;border-radius:.4
 #ovSetup .qrwrap{display:flex;gap:4vh;align-items:center;margin:2vh}
 #ovSetup img,#ovQR img{height:36vh;width:36vh;background:#fff;border-radius:1vh}
 .url{font-size:4.5vh;color:var(--gold);font-family:Arial,sans-serif;font-weight:bold}
+.roombig{font-size:7vh;color:#fff;font-family:'Courier New',monospace;font-weight:bold;letter-spacing:.25em}
 .small{font-family:Arial,sans-serif;font-size:2.2vh;color:#ccd}
 .warn{color:#ffb347;font-family:Arial;font-size:1.9vh;max-width:80vw}
 .fcards{display:flex;gap:4vh;margin-top:1.5vh}
@@ -1282,21 +1333,22 @@ input{font-family:var(--head);font-size:3.5vh;padding:.3em .5em;border-radius:.4
     <div class="adj"><button data-t="1" data-d="-100">&minus;100</button><button data-t="1" data-d="100">+100</button></div><div class="ph"></div><div class="tflag"></div></div>
 </div>
 <div id="board"></div>
-<div id="foot"><span class="join">Buzzers: <b>__JOIN__</b></span><span id="conn"></span><span class="sp"></span>
+<div id="foot"><span class="join">Buzzers: <b>__JOIN__</b> &middot; Code: <b class="room"></b></span><span id="conn"></span><span class="sp"></span>
   <span>Buzzers open when a clue appears &middot; A / L = keyboard buzz &middot; F11 = full screen</span>
   <button id="bQR">Join QR</button><button id="bMascot"></button><button id="bFinal">Final Jeopardy</button><button id="bNew" class="grey">New game</button></div>
 
 <div class="ov show" id="ovSetup">
   <div id="title"><div class="t1">__UNITUP__</div><div class="t2" style="font-size:11vh">JEOPARDY!</div></div>
   <div class="names"><input id="n0" maxlength="24"><span style="font-size:4vh">vs</span><input id="n1" maxlength="24"></div>
-  <div class="qrwrap"><img src="/qr.svg" alt="QR code"><div style="text-align:left"><div class="small">Scan with your phone camera, or type:</div><div class="url">__JOIN__</div>
+  <div class="qrwrap"><img class="qrimg" alt="QR code"><div style="text-align:left"><div class="small">Scan with your phone camera, or type:</div><div class="url">__JOIN__</div>
+    <div class="small" style="margin-top:1.5vh">Room code:</div><div class="roombig room"></div>
     <div class="small" style="margin-top:2vh">Phones connected: <b id="sp0">0</b> / <b id="sp1">0</b></div>
     <div class="small">__WIFI__<br>No Wi-Fi? Use keys A and L as buzzers.</div></div></div>
   <button class="gold" id="bStart" style="font-size:4vh">START GAME</button>
   <div class="warn" id="warns"></div>
 </div>
 
-<div class="ov" id="ovQR"><div class="url" style="margin-bottom:3vh">__JOIN__</div><img src="/qr.svg" alt="QR"><div class="small" style="margin-top:2vh">Click anywhere to close</div></div>
+<div class="ov" id="ovQR"><div class="url" style="margin-bottom:1vh">__JOIN__</div><div class="roombig" style="margin-bottom:2vh">Code: <span class="room"></span></div><img class="qrimg" alt="QR"><div class="small" style="margin-top:2vh">Click anywhere to close</div></div>
 
 <div class="ov" id="ovQ">
   <div class="qhead"><span id="qcat"></span> &middot; <span id="qval"></span></div>
@@ -1371,7 +1423,7 @@ input{font-family:var(--head);font-size:3.5vh;padding:.3em .5em;border-radius:.4
 
 <script>
 const TOKEN="__TOKEN__",DEF_TEAMS=__TEAMSJSON__;
-let S=null,P=null,busy=false,AC=null,ddTeam=null,gridKey='',lastCheer=null,qKey='',cnt=[null,null],fcnt=[0,0];
+let roomShown='',S=null,P=null,busy=false,AC=null,ddTeam=null,gridKey='',lastCheer=null,qKey='',cnt=[null,null],fcnt=[0,0];
 const $=id=>document.getElementById(id);
 function ac(){try{if(!AC)AC=new(window.AudioContext||window.webkitAudioContext)();if(AC.state==='suspended')AC.resume();}catch(e){}return AC}
 function tone(f,d,type,vol,when){const c=ac();if(!c)return;when=when||0;const o=c.createOscillator(),g=c.createGain();o.type=type||'square';o.frequency.value=f;
@@ -1401,7 +1453,10 @@ function apply(s){
  if(s.phase==='dd'&&p.phase!=='dd')SND.dd();
  if(lastCheer===null)lastCheer=s.cheer.seq;
  else if(s.cheer.seq!==lastCheer){lastCheer=s.cheer.seq;if(s.mascot_on)dance(s.cheer.teams,s.names)}
- S=s;P=s;render();
+ S=s;P=s;
+ if(s.room&&s.room!==roomShown){roomShown=s.room;document.querySelectorAll('.room').forEach(e=>e.textContent=s.room);
+  document.querySelectorAll('.qrimg').forEach(e=>e.src='qr.svg?r='+s.room)}
+ render();
 }
 function dance(teams,names){
  const m=$('mascot');if(m.classList.contains('off'))return;
@@ -1648,6 +1703,11 @@ PHONE_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;font-family:'Arial Black',Arial,Helvetica,sans-serif;background:#060ce9;color:#fff;overflow:hidden;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+#room{display:none;flex-direction:column;gap:3vh;align-items:center;justify-content:center;height:100%;padding:4vw;text-align:center}
+#room h1{color:#ffcc33;margin:0;font-size:9vw;text-shadow:3px 3px 0 #000}
+#rc{font-size:11vw;width:70vw;text-align:center;letter-spacing:.2em;text-transform:uppercase;font-family:'Courier New',monospace;font-weight:bold;padding:2vh 0;border-radius:3vw;border:0}
+#rj{width:70vw;font-size:8vw;padding:3vh 0;border:0;border-radius:4vw;background:#ffcc33;color:#000;font-family:inherit;box-shadow:0 6px 0 #000}
+#rmsg{font-family:Arial;font-size:5vw;color:#ffd0d0;min-height:6vw}
 #pick{display:flex;flex-direction:column;gap:4vh;align-items:center;justify-content:center;height:100%;padding:4vw;text-align:center}
 #pick h1{color:#ffcc33;margin:0;font-size:9vw;text-shadow:3px 3px 0 #000}
 #pick button{width:86vw;font-size:8vw;padding:5vh 0;border:0;border-radius:4vw;background:#000a6b;color:#fff;font-family:inherit;box-shadow:0 6px 0 #000}
@@ -1676,6 +1736,9 @@ html,body{margin:0;height:100%;font-family:'Arial Black',Arial,Helvetica,sans-se
 #fclue{font-family:Georgia,serif;font-weight:bold;font-size:5vw;text-transform:uppercase}
 #net{position:fixed;bottom:1vh;left:0;right:0;text-align:center;font-family:Arial;font-size:3.5vw;color:#fbb}
 </style></head><body>
+<div id="room"><h1>__UNITUP__<br>JEOPARDY</h1><div style="font-family:Arial;font-size:5vw">Type the room code from the screen:</div>
+ <input id="rc" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABC123">
+ <button id="rj">Join</button><div id="rmsg"></div></div>
 <div id="pick"><h1>__UNITUP__<br>JEOPARDY</h1><div style="font-family:Arial;font-size:5vw">Which patrol are you?</div>
  <button id="p0">__TEAM0__</button><button id="p1">__TEAM1__</button></div>
 <div id="main">
@@ -1693,7 +1756,14 @@ html,body{margin:0;height:100%;font-family:'Arial Black',Arial,Helvetica,sans-se
 const $=id=>document.getElementById(id);
 let team=localStorage.getItem('j649team');team=team===null?null:+team;
 let cid=localStorage.getItem('j649cid');if(!cid){cid=Math.random().toString(36).slice(2);localStorage.setItem('j649cid',cid)}
-let S=null,last='',busy=false,AC=null,fails=0;
+let S=null,last='',busy=false,AC=null,fails=0,needRoom=false;
+let room=(new URLSearchParams(location.search).get('room')||'').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,6);
+if(room){localStorage.setItem('j649room',room);history.replaceState(null,'',location.pathname)}else room=localStorage.getItem('j649room')||'';
+function askRoom(msg){needRoom=true;$('room').style.display='flex';$('pick').style.display='none';$('main').style.display='none';$('rmsg').textContent=msg||''}
+async function join(){const c=$('rc').value.toUpperCase().replace(/[^A-Z0-9]/g,'');if(c.length!==6){$('rmsg').textContent='The code has 6 letters/numbers';return}
+ try{const r=await fetch('api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({room:c})});
+  if(r.ok){room=c;localStorage.setItem('j649room',c);needRoom=false;$('room').style.display='none';last='';poll();return}
+  $('rmsg').textContent=r.status===429?'Too many wrong codes - wait a minute':'That code is not right. Check the screen.'}catch(e){$('rmsg').textContent='Can\'t reach the game'}}
 const TXT={wait:['WAIT','Waiting for the next question'],locked:['LOCKED','Host is reading. Buzz early and you are locked out!'],
  go:['BUZZ NOW!','First patrol to tap answers!'],first:["YOU'RE FIRST!",'Answer now!'],other:['TOO SLOW','#OTHER buzzed first'],
  early:['LOCKED OUT','You buzzed too early on this question'],out:['LOCKED OUT','Wait for the next question'],dd:['DAILY DOUBLE','#DD is answering'],
@@ -1703,7 +1773,11 @@ function beep(f,d){try{if(!AC)AC=new(window.AudioContext||window.webkitAudioCont
 function vib(p){try{if(navigator.vibrate)navigator.vibrate(p)}catch(e){}}
 function flash(){const b=$('btn');b.classList.remove('flash');void b.offsetWidth;b.classList.add('flash')}
 async function poll(){if(busy)return;busy=true;
- try{const r=await fetch('/api/state?team='+(team===null?-1:team)+'&cid='+cid,{cache:'no-store'});apply(await r.json());fails=0;$('net').textContent=''}
+ if(needRoom){busy=false;return}
+ if(!room){busy=false;askRoom();return}
+ try{const r=await fetch('api/state?team='+(team===null?-1:team)+'&cid='+cid+'&room='+encodeURIComponent(room),{cache:'no-store'});
+  if(r.status===403||r.status===429){busy=false;askRoom(room?'New game! Type the new room code from the screen.':'');return}
+  apply(await r.json());fails=0;$('net').textContent=''}
  catch(e){if(++fails>5)$('net').textContent='Can\'t reach the game. Same Wi-Fi as the laptop?'}busy=false}
 setInterval(poll,200);poll();
 function apply(s){S=s;render()}
@@ -1740,11 +1814,13 @@ function renderF(f){
  else m='Answers are locked. Watch the screen!';
  $('fmsg').textContent=m;$('wager').placeholder='0 to '+f.max;
 }
-async function post(url,body){try{const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({team:team,cid:cid},body))});
+async function post(url,body){try{const r=await fetch(url.replace(/^\//,''),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({team:team,cid:cid,room:room},body))});
+ if(r.status===403||r.status===429){askRoom('Type the room code from the screen.');return {}}
  const j=await r.json();if(j.state)apply(j.state);return j}catch(e){$('net').textContent='Not sent - check Wi-Fi';return {}}}
 function press(e){e.preventDefault();if(team===null)return;post('/api/buzz',{})}
 $('btn').addEventListener('touchstart',press,{passive:false});
 $('btn').addEventListener('mousedown',press);
+$('rj').onclick=join;$('rc').addEventListener('keydown',e=>{if(e.key==='Enter')join()});
 $('p0').onclick=()=>{team=0;localStorage.setItem('j649team',0);last='';poll()};
 $('p1').onclick=()=>{team=1;localStorage.setItem('j649team',1);last='';poll()};
 $('sw').onclick=()=>{if(confirm('Switch patrol?')){team=null;localStorage.removeItem('j649team');render()}};
@@ -1755,7 +1831,7 @@ $('ba').onclick=async()=>{const a=$('ans').value.trim();if(!a)return;const j=awa
 
 
 def main():
-    global LAN_IP, PORT, OWN, QR_SVG
+    global LAN_IP, PORT, OWN
     args = sys.argv[1:]
     port = DEFAULT_PORT
     if "--port" in args:
@@ -1779,7 +1855,7 @@ def main():
             input("Press Enter to close...")
         sys.exit(1)
     server.daemon_threads = True
-    QR_SVG = qr_svg(join_url())
+    new_room()
     board = "http://127.0.0.1:%d/" % PORT
     print("=" * 60)
     print("  %s JEOPARDY is running!" % G["unit"].upper())
@@ -1787,10 +1863,10 @@ def main():
         print("  Hosted mode: the board needs the host key (not shown here).")
         print("  Listening on 0.0.0.0:%d" % PORT)
         print("  Board:          " + PUBLIC_URL + "/")
-        print("  Phone buzzers:  " + join_url())
+        print("  Phone buzzers:  " + join_url() + "   (room code is shown on the board)")
     else:
         print("  Board (open on THIS laptop):  " + board)
-        print("  Phone buzzers (same Wi-Fi):   " + join_url())
+        print("  Phone buzzers (same Wi-Fi):   " + join_url() + "   room code: " + ROOM)
         print("  Keep this window open. Close it (or press Ctrl+C) to stop.")
     print("=" * 60)
     if "--no-browser" not in args:
@@ -1801,8 +1877,6 @@ def main():
     except KeyboardInterrupt:
         print("\nGame stopped. Bye!")
 
-
-QR_SVG = ""
 
 if __name__ == "__main__":
     try:
