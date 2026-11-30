@@ -50,6 +50,10 @@ HOSTED = bool(HOST_KEY)
 PUBLIC_URL = (os.environ.get("PUBLIC_URL") or "").strip().rstrip("/")
 COOKIE = "j649host"
 COOKIE_VAL = hmac.new(HOST_KEY.encode("utf-8"), b"troop649-jeopardy-host-v1", hashlib.sha256).hexdigest() if HOSTED else ""
+try:   # seconds to answer after buzzing in (and on a spoken Daily Double); 0 = no timer
+    ANSWER_SECS = max(0, int(os.environ.get("ANSWER_SECS") or 10))
+except ValueError:
+    ANSWER_SECS = 10
 MAX_BODY = 4096          # bytes; phones and the board never send more than a few hundred
 MAX_PHONES = 300         # connected-phone entries kept for the "phones connected" counter
 
@@ -603,6 +607,24 @@ def closest_reveal(q):
     cheer(winners)
 
 
+def write_allowed(team):
+    q = G["q"]
+    return (G["phase"] == "question" and q and q.get("kind") == "list" and team in (0, 1)
+            and (not q["dd"] or q["dd_team"] == team))
+
+
+def phone_write(team, d):
+    """A patrol types its write-it-down answers on the phone; hidden until the host shows them."""
+    q = G["q"]
+    if not write_allowed(team):
+        return "No write-it-down question right now"
+    if q["written_show"]:
+        return "Too late - answers are on the screen"
+    text = str(d.get("text", "")).replace("\r", "").strip()[:600]
+    q["written"][team] = text or None
+    return "ok"
+
+
 def phone_guess(team, d):
     q = G["q"]
     if G["phase"] != "question" or not q or q.get("kind") != "closest" or team not in (0, 1):
@@ -636,13 +658,15 @@ def host_action(a, d):
                   "dd": dd, "dd_team": None, "wager": None}
         if kind == "closest":
             G["q"].update(guess=[None, None], revealed=False, off=[None, None], gained=[0, 0], winners=[])
+        if kind == "list":
+            G["q"].update(written=[None, None], written_show=False)   # answers typed on the phones
         # Buzzers open the moment a normal buzz question appears (no reading lock).
         G["buzz"] = new_buzz("open" if kind == "buzz" and not dd else "closed")
         G["phase"] = "dd" if dd else "question"
     elif a == "dd_set" and G["phase"] == "dd":
         t = int(d["team"])
         w = max(0, min(int(d.get("wager") or 0), max_wager(t)))
-        q.update(dd_team=t, wager=w)
+        q.update(dd_team=t, wager=w, timer_at=time.time())
         G["buzz"] = new_buzz("closed")
         G["phase"] = "question"
     elif a == "open" and G["phase"] == "question" and b["state"] == "locked" and q and q["kind"] == "buzz":
@@ -654,6 +678,8 @@ def host_action(a, d):
         v = number_of(d.get("guess", ""))
         if t in (0, 1) and v is not None:
             q["guess"][t] = v
+    elif a == "write_show" and G["phase"] == "question" and q and q["kind"] == "list":
+        q["written_show"] = True
     elif a == "closest_reveal" and G["phase"] == "question" and q and q["kind"] == "closest" and not q["revealed"]:
         closest_reveal(q)
     elif a in ("correct", "wrong") and G["phase"] == "question" and q and q["kind"] == "buzz":
@@ -761,10 +787,30 @@ def host_action(a, d):
         PHONES.clear()
 
 
+def answer_timer():
+    """Seconds left to answer, or None when no answer clock is running.
+    Only spoken answers are timed: a buzz-in, or a Daily Double on a buzz question.
+    Write-it-down (list, closest), tie-it and Final Jeopardy are never timed."""
+    q, b = G["q"], G["buzz"]
+    if not ANSWER_SECS or G["phase"] != "question" or not q or q["kind"] != "buzz" or q.get("show"):
+        return None
+    if q["dd"]:
+        if q["dd_team"] is None or q.get("judged_" + str(q["dd_team"])) or not q.get("timer_at"):
+            return None
+        start = q["timer_at"]
+    elif b["state"] == "buzzed":
+        start = b["at"]
+    else:
+        return None
+    return round(max(0.0, ANSWER_SECS - (time.time() - start)), 2)
+
+
 def host_state():
     q = G["q"]
     out = {k: G[k] for k in ("names", "scores", "used", "phase", "control", "mascot_on", "cheer", "warnings")}
     out["room"] = ROOM
+    out["timer"] = answer_timer()
+    out["timer_total"] = ANSWER_SECS
     out["cats"] = [{"name": c["name"], "values": [x["value"] for x in c["clues"]]} for c in G["cats"]]
     b = dict(G["buzz"])
     out["buzz"] = b
@@ -827,6 +873,11 @@ def phone_state(team, cid):
         s["dd_name"] = ""
     s["status"] = status
     s["other"] = G["names"][other]
+    s["timer"] = answer_timer() if status in ("first", "other", "dd") else None
+    if write_allowed(team):
+        q = G["q"]
+        s["write"] = {"clue": G["cats"][q["c"]]["clues"][q["r"]]["clue"], "n": q["n"],
+                      "text": q["written"][team], "shown": q["written_show"]}
     if G["final"]:
         f = G["final"]
         s["final"] = {"stage": f["stage"], "category": G["final_q"]["category"],
@@ -1094,7 +1145,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urllib.parse.urlparse(self.path).path
-        kind = "buzz" if u in ("/api/buzz", "/api/final", "/api/guess", "/api/join") else "other"
+        kind = "buzz" if u in ("/api/buzz", "/api/final", "/api/guess", "/api/join", "/api/write") else "other"
         if u != "/api/login" and not allow(kind, self.client()):
             return self.send(429, '{"error":"slow down"}')
         try:
@@ -1119,7 +1170,7 @@ class Handler(BaseHTTPRequestHandler):
             secure = "; Secure" if self.headers.get("X-Forwarded-Proto", "").lower() == "https" else ""
             return self.send(200, '{"ok":true}', extra=[("Set-Cookie", "%s=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict%s"
                                                          % (COOKIE, COOKIE_VAL, secure))])
-        if u in ("/api/buzz", "/api/final", "/api/guess", "/api/join"):
+        if u in ("/api/buzz", "/api/final", "/api/guess", "/api/join", "/api/write"):
             if self.bad_room(d.get("room")):
                 return
             if u == "/api/join":
@@ -1143,6 +1194,14 @@ class Handler(BaseHTTPRequestHandler):
                 except (TypeError, ValueError):
                     team = -1
                 res = phone_final(team, d)
+                G["seq"] += 1
+                body = {"result": res, "state": phone_state(team, cid)}
+            elif u == "/api/write":
+                try:
+                    team = int(d.get("team", -1))
+                except (TypeError, ValueError):
+                    team = -1
+                res = phone_write(team, d)
                 G["seq"] += 1
                 body = {"result": res, "state": phone_state(team, cid)}
             elif u == "/api/guess":
@@ -1247,6 +1306,16 @@ button.green{background:#11a84a}button.red{background:#d22}button.grey{backgroun
 #ovQ.scoring #qscore{display:flex}
 #qclose{display:none;gap:3vw;margin:1vh 0 0;justify-content:center;flex-wrap:wrap}
 #ovQ.closest #qclose{display:flex}
+#qwrite{display:none;gap:2vw;margin:1vh 0 0;justify-content:center;width:94vw}
+#ovQ.write #qwrite{display:flex}
+#qwrite .wc{background:rgba(0,0,0,.35);border-radius:1.2vh;padding:.8vh 1.6vw;flex:1;max-width:45vw;text-align:left}
+#qwrite .wn{font-size:2.4vh;text-transform:uppercase;color:#ccd}
+#qwrite .wt{font-family:Arial,sans-serif;font-weight:bold;font-size:2.8vh;white-space:pre-wrap;overflow:auto;max-height:16vh;color:#fff;margin-top:.4vh}
+#ovQ.scoring #qwrite .wt{font-size:2.2vh;max-height:8vh}
+#ovQ.scoring.write #qlist{columns:2;font-size:3.2vh}
+#ovQ.scoring.write #qmain{margin-top:.5vh}
+#ovQ.scoring.write #qstatus{min-height:0;margin-top:.3vh;font-size:3vh}
+#ovQ.scoring.write{padding-bottom:7vh}
 #ovQ.closest #qmain{margin-top:1vh}#ovQ.closest #qclose{margin-bottom:9vh}#ovQ.closest #qstatus{min-height:0;margin-top:0;font-size:3.6vh}
 #qclose .cc{background:rgba(0,0,0,.35);border-radius:1.2vh;padding:1vh 2.4vw;min-width:24vw;font-size:2.8vh}
 #qclose .cc .g{font-size:5vh;color:#ffcc33;margin:.3vh 0}#qclose .cc.win{outline:.5vh solid #2ee66b}
@@ -1355,10 +1424,11 @@ input{font-family:var(--head);font-size:3.5vh;padding:.3em .5em;border-radius:.4
   <div id="qmain"><div id="qtext"><div id="qclue"></div><div id="qans"></div><ol id="qlist"></ol></div><img id="qimg" alt=""></div>
   <div id="qstatus"></div>
   <div id="qouts"></div>
+  <div id="qwrite"></div>
   <div id="qscore"></div>
   <div id="qclose"></div>
   <div class="ctl">
-    <button class="gold big" id="bOpen">Open buzzers (SPACE)</button><button class="gold big hide" id="bCRev">Reveal guesses</button>
+    <button class="gold big" id="bOpen">Open buzzers (SPACE)</button><button class="gold big hide" id="bCRev">Reveal guesses</button><button class="gold big hide" id="bWShow">Show patrol answers</button>
     <button class="green big" id="bRight">&#10004; Correct</button>
     <button class="red big" id="bWrong">&#10008; Wrong</button>
     <button class="gold big" id="bApply">Apply scores</button>
@@ -1423,7 +1493,7 @@ input{font-family:var(--head);font-size:3.5vh;padding:.3em .5em;border-radius:.4
 
 <script>
 const TOKEN="__TOKEN__",DEF_TEAMS=__TEAMSJSON__;
-let roomShown='',S=null,P=null,busy=false,AC=null,ddTeam=null,gridKey='',lastCheer=null,qKey='',cnt=[null,null],fcnt=[0,0];
+let lastTick=-1,roomShown='',S=null,P=null,busy=false,AC=null,ddTeam=null,gridKey='',lastCheer=null,qKey='',cnt=[null,null],fcnt=[0,0];
 const $=id=>document.getElementById(id);
 function ac(){try{if(!AC)AC=new(window.AudioContext||window.webkitAudioContext)();if(AC.state==='suspended')AC.resume();}catch(e){}return AC}
 function tone(f,d,type,vol,when){const c=ac();if(!c)return;when=when||0;const o=c.createOscillator(),g=c.createGain();o.type=type||'square';o.frequency.value=f;
@@ -1436,6 +1506,7 @@ const SND={
  wrong(){tone(110,.7,'sawtooth',.35)},
  dd(){[392,523,659,784,659,784,1047].forEach((f,i)=>tone(f,.2,'triangle',.35,i*.12))},
  open(){tone(1320,.1,'sine',.25)},
+ timeup(){tone(330,.25,'square',.3);tone(247,.5,'square',.3,.25)},
  jingle(){[[523,0],[659,.13],[784,.26],[1047,.39],[784,.6],[1047,.73],[1319,.92]].forEach(([f,w])=>{tone(f,.22,'triangle',.3,w);tone(f/2,.22,'square',.06,w)})}
 };
 async function api(action,extra){ac();try{const r=await fetch('api/host',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',
@@ -1526,7 +1597,7 @@ function renderQ(){
  if(img&&$('qimg').dataset.src!==img){$('qimg').dataset.src=img;$('qimg').src='/img/'+encodeURIComponent(img)}
  const cl=$('qclue');
  cl.style.width=img?(q.kind==='tie'?'40vw':'50vw'):'88vw';
- cl.style.height=listShow?(q.n>4?'10vh':'13vh'):(q.kind==='closest'?'15vh':(scoring?'30vh':(q.show&&!img?'30vh':'38vh')));
+ cl.style.height=listShow?(q.written&&q.written_show?'8vh':(q.n>4?'10vh':'13vh')):(q.kind==='list'&&q.written&&q.written_show?'16vh':(q.kind==='list'&&q.written?'28vh':null))||(q.kind==='closest'?'15vh':(scoring?'30vh':(q.show&&!img?'30vh':'38vh')));
  const ck=q.clue+key+cl.style.width+cl.style.height;
  if(lastClue!==ck){lastClue=ck;cl.textContent=q.clue;fit(cl,listShow?5:8)}
  $('qans').textContent=q.show&&q.kind==='buzz'?q.answer:'';
@@ -1542,11 +1613,21 @@ function renderQ(){
  else if(b.state==='open')txt='BUZZERS OPEN!';
  else if(b.state==='buzzed')txt=s.names[b.by].toUpperCase()+' BUZZED IN!';
  else txt=q.show?'':(b.out[0]&&b.out[1]?'Nobody left to buzz \u2013 show the answer':'');
+ if(s.timer!==null&&s.timer!==undefined){const left=Math.ceil(s.timer);txt+=left>0?'  \u23F1 '+left:'  \u23F0 TIME\u2019S UP!';
+  if(left!==lastTick){if(left>0&&left<=3)tone(880,.08,'sine',.2);if(left===0&&lastTick>0)SND.timeup();lastTick=left}}else lastTick=-1;
  st.textContent=txt;st.className=cls;
  const outs=[];for(const t of [0,1])if(b.out[t])outs.push((b.early[t]?'\u26A0 '+s.names[t]+' buzzed early':'\u2716 '+s.names[t])+' \u2013 locked out');
  $('qouts').textContent=(q.dd||q.kind!=='buzz')?'':outs.join('   \u00B7   ');
  if(scoring)renderScore();
  if(q.kind==='closest')renderClose();
+ const wr=q.kind==='list'&&q.written;ov.classList.toggle('write',!!wr);
+ $('bWShow').classList.toggle('hide',!wr||q.written_show);
+ if(wr){const box=$('qwrite'),teams=q.dd?[q.dd_team]:[0,1],wk=qKey+'|'+teams.join(',');
+  if(box.dataset.k!==wk){box.dataset.k=wk;box.innerHTML='';for(const t of teams){const d=document.createElement('div');d.className='wc';d.id='wc'+t;
+   d.innerHTML='<div class="wn"></div><div class="wt"></div>';box.appendChild(d)}}
+  for(const t of teams){const d=$('wc'+t);if(!d)continue;const w=q.written[t];
+   d.querySelector('.wn').textContent=s.names[t]+(q.written_show?'':(w===null?' \u2013 writing\u2026':' \u2013 \u2714 answered'));
+   d.querySelector('.wt').textContent=q.written_show?(w===null?'(nothing sent)':w.split('\n').map(x=>x.trim()).filter(Boolean).join('  \u00B7  ')):'';d.querySelector('.wt').style.display=q.written_show?'block':'none'}}
  $('bCRev').classList.toggle('hide',q.kind!=='closest'||q.revealed);
  const buzz=q.kind==='buzz';
  const judgeable=buzz&&(q.dd?!q['judged_'+q.dd_team]:b.state==='buzzed');
@@ -1668,6 +1749,7 @@ $('bMascot').onclick=()=>api('mascot',{on:!S.mascot_on});
 $('bFinal').onclick=()=>{if(confirm('Start FINAL JEOPARDY now?'))api('final_start')};
 $('bNew').onclick=()=>{if(confirm('Start a NEW GAME? Scores go back to 0 and questions.txt is re-loaded.')){ddTeam=null;['n0','n1'].forEach(i=>delete $(i).dataset.touched);api('newgame')}};
 $('bOpen').onclick=()=>api('open');
+$('bWShow').onclick=()=>{const q=S.q,teams=q.dd?[q.dd_team]:[0,1];if(teams.some(t=>q.written[t]===null)&&!confirm('Not every patrol has sent answers. Show them anyway?'))return;api('write_show')};
 $('bCRev').onclick=()=>{const q=S.q;if(q&&q.guess.some(g=>g===null)&&!confirm('Not every patrol has sent a number. Reveal anyway?'))return;api('closest_reveal')};
 $('bRight').onclick=()=>{SND.right();api('correct')};
 $('bWrong').onclick=()=>{SND.wrong();api('wrong')};
@@ -1727,7 +1809,12 @@ html,body{margin:0;height:100%;font-family:'Arial Black',Arial,Helvetica,sans-se
 #cl{flex:1;display:none;flex-direction:column;gap:3vh;padding:5vw;text-align:center;justify-content:center;background:#0b7fa8}
 #cl h2{color:#ffcc33;margin:0;font-size:8vw}#cl input{font-size:9vw;padding:2vh;border-radius:3vw;border:0;width:100%;font-family:Arial;text-align:center}
 #cl button{font-size:7vw;padding:2.5vh;border:0;border-radius:3vw;background:#ffcc33;color:#000;font-family:inherit}
-#cmsg{font-family:Arial;font-size:5vw}#cclue{font-family:Georgia,serif;font-weight:bold;font-size:5vw;text-transform:uppercase}
+#cmsg{font-family:Arial;font-size:5vw}
+#wr{flex:1;display:none;flex-direction:column;gap:2vh;padding:5vw;text-align:center;justify-content:center;background:#0b7fa8}
+#wr h2{color:#ffcc33;margin:0;font-size:8vw}#wclue{font-family:Georgia,serif;font-weight:bold;font-size:4.6vw;text-transform:uppercase}
+#wt{font-size:5.5vw;padding:1.5vh;border-radius:3vw;border:0;width:100%;font-family:Arial;box-sizing:border-box}
+#bwr{font-size:7vw;padding:2.2vh;border:0;border-radius:3vw;background:#ffcc33;color:#000;font-family:inherit;width:100%}
+#wmsg{font-family:Arial;font-size:4.6vw}#wsent{font-family:Arial;font-size:4.6vw;white-space:pre-wrap;text-align:left;background:rgba(0,0,0,.25);border-radius:2vw;padding:1vh 3vw;display:none}#cclue{font-family:Georgia,serif;font-weight:bold;font-size:5vw;text-transform:uppercase}
 #fin{flex:1;display:none;flex-direction:column;gap:3vh;padding:5vw;text-align:center;justify-content:center}
 #fin h2{color:#ffcc33;margin:0;font-size:8vw}
 #fin input,#fin textarea{font-size:7vw;padding:2vh;border-radius:3vw;border:0;width:100%;font-family:Arial;text-align:center}
@@ -1746,6 +1833,9 @@ html,body{margin:0;height:100%;font-family:'Arial Black',Arial,Helvetica,sans-se
  <div id="btn" class="wait"><div id="big">WAIT</div><div id="sub"></div></div>
  <div id="cl"><h2>CLOSEST WINS!</h2><div id="cclue"></div><div id="cmsg"></div>
   <div id="cf"><input id="cg" type="number" inputmode="decimal" placeholder="Your number"><br><br><button id="bc">Send number</button></div></div>
+ <div id="wr"><h2>WRITE IT DOWN!</h2><div id="wclue"></div><div id="wmsg"></div>
+  <div id="wf"><textarea id="wt" rows="5" maxlength="600" placeholder="Type your answers, one per line"></textarea><br><br><button id="bwr">Send answers</button></div>
+  <div id="wsent"></div></div>
  <div id="fin"><h2>FINAL JEOPARDY</h2><div id="fcat" style="font-size:6vw"></div><div id="fclue"></div><div id="fmsg"></div>
   <div id="fw"><input id="wager" type="number" inputmode="numeric" min="0" placeholder="Your wager"><br><br><button id="bw">Lock in wager</button></div>
   <div id="fa"><textarea id="ans" rows="2" placeholder="Your answer"></textarea><br><br><button id="ba">Send answer</button></div>
@@ -1756,7 +1846,7 @@ html,body{margin:0;height:100%;font-family:'Arial Black',Arial,Helvetica,sans-se
 const $=id=>document.getElementById(id);
 let team=localStorage.getItem('j649team');team=team===null?null:+team;
 let cid=localStorage.getItem('j649cid');if(!cid){cid=Math.random().toString(36).slice(2);localStorage.setItem('j649cid',cid)}
-let S=null,last='',busy=false,AC=null,fails=0,needRoom=false;
+let S=null,last='',busy=false,AC=null,fails=0,needRoom=false,tick=-1;
 let room=(new URLSearchParams(location.search).get('room')||'').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,6);
 if(room){localStorage.setItem('j649room',room);history.replaceState(null,'',location.pathname)}else room=localStorage.getItem('j649room')||'';
 function askRoom(msg){needRoom=true;$('room').style.display='flex';$('pick').style.display='none';$('main').style.display='none';$('rmsg').textContent=msg||''}
@@ -1788,7 +1878,13 @@ function render(){
  $('pick').style.display='none';$('main').style.display='flex';
  $('nm').textContent=s.names[team];$('sc').textContent=(s.scores[team]<0?'-$':'$')+Math.abs(s.scores[team]);
  const fin=s.phase==='final'&&s.final;
- const st=s.status||'wait',cl=!fin&&st==='closest';
+ const st=s.status||'wait',cl=!fin&&st==='closest',wrt=!fin&&!!s.write;
+ $('wr').style.display=wrt?'flex':'none';
+ if(wrt){$('btn').style.display='none';$('fin').style.display='none';$('cl').style.display='none';const w=s.write;
+  $('wclue').textContent=w.clue;$('wf').style.display=w.shown?'none':'block';
+  $('wmsg').textContent=w.shown?'Your answers are on the screen!':(w.text===null?'Write as many as you can ('+w.n+' answers). One phone per patrol.':'\u2714 Sent! You can change them and send again until the host shows them.');
+  $('wsent').style.display=w.text?'block':'none';$('wsent').textContent=w.text||'';
+  if(st!==last){vib(80);last=st}return}
  $('btn').style.display=(fin||cl)?'none':'flex';$('fin').style.display=fin?'flex':'none';$('cl').style.display=cl?'flex':'none';
  if(fin){renderF(s.final);return}
  if(cl){const c=s.closest;$('cclue').textContent=c.clue;$('cf').style.display=c.revealed?'none':'block';
@@ -1802,7 +1898,10 @@ function render(){
   last=st}
  const b=$('btn');b.className=st+(b.classList.contains('flash')?' flash':'');
  $('big').textContent=TXT[st][0];
- $('sub').textContent=TXT[st][1].replace('#OTHER',s.other).replace('#DD',s.dd_name||'A patrol');
+ let sub=TXT[st][1].replace('#OTHER',s.other).replace('#DD',s.dd_name||'A patrol');
+ if(s.timer!==null&&s.timer!==undefined){const left=Math.ceil(s.timer);sub=left>0?(sub+'  \u23F1 '+left+'s'):'\u23F0 TIME\u2019S UP!';
+  if(st==='first'&&left!==tick){if(left>0&&left<=3)vib(60);if(left===0)vib([400]);tick=left}}else tick=-1;
+ $('sub').textContent=sub;
 }
 function renderF(f){
  $('fcat').textContent='Category: '+f.category;$('fclue').textContent=f.clue||'';
@@ -1824,6 +1923,7 @@ $('rj').onclick=join;$('rc').addEventListener('keydown',e=>{if(e.key==='Enter')j
 $('p0').onclick=()=>{team=0;localStorage.setItem('j649team',0);last='';poll()};
 $('p1').onclick=()=>{team=1;localStorage.setItem('j649team',1);last='';poll()};
 $('sw').onclick=()=>{if(confirm('Switch patrol?')){team=null;localStorage.removeItem('j649team');render()}};
+$('bwr').onclick=async()=>{const v=$('wt').value.trim();if(!v)return;const j=await post('/api/write',{text:v});if(j.result&&j.result!=='ok')alert(j.result)};
 $('bc').onclick=async()=>{const v=$('cg').value.trim();if(v==='')return;const j=await post('/api/guess',{guess:v});if(j.result&&j.result!=='ok')alert(j.result)};
 $('bw').onclick=async()=>{const j=await post('/api/final',{wager:$('wager').value});if(j.result&&j.result!=='ok')alert(j.result)};
 $('ba').onclick=async()=>{const a=$('ans').value.trim();if(!a)return;const j=await post('/api/final',{answer:a});if(j.result&&j.result!=='ok')alert(j.result)};
