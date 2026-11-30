@@ -67,6 +67,7 @@ NCAT, NROW = 6, 5
 # Defaults if questions.txt has no UNIT: / TEAMS: lines (and no UNIT / TEAMS env vars).
 DEFAULT_UNIT = "Troop 649"
 DEFAULT_NAMES = ("Duck Inferno", "The F1 Astronauts")
+MAX_TEAMS = 10       # TEAMS: can list 2 to 10 patrols/dens/teams; all of them play at once
 
 # ---------------------------------------------------------------------------
 #  Tiny QR code encoder (byte mode, error correction level M), no dependencies.
@@ -419,10 +420,13 @@ def load_questions():
                 unit = val[:40]
             elif key == "teams":
                 tl = [t.strip()[:24] for t in val.split(",") if t.strip()]
-                if len(tl) == 2:
+                if 2 <= len(tl) <= MAX_TEAMS:
                     teams = tl
+                elif len(tl) > MAX_TEAMS:
+                    teams = tl[:MAX_TEAMS]
+                    warnings.append("Line %d: TEAMS has %d names; only the first %d are used" % (n, len(tl), MAX_TEAMS))
                 else:
-                    warnings.append("Line %d: TEAMS needs exactly two names separated by a comma" % n)
+                    warnings.append("Line %d: TEAMS needs 2 to %d names separated by commas" % (n, MAX_TEAMS))
             continue
         if "|" in line:
             parts = [p.strip() for p in line.split("|")]
@@ -468,8 +472,8 @@ def load_questions():
     if os.environ.get("UNIT", "").strip():
         unit = os.environ["UNIT"].strip()[:40]
     env_teams = [t.strip()[:24] for t in os.environ.get("TEAMS", "").split(",") if t.strip()]
-    if len(env_teams) == 2:
-        teams = env_teams
+    if len(env_teams) >= 2:
+        teams = env_teams[:MAX_TEAMS]
     return cats, final, warnings, unit, teams
 
 
@@ -489,7 +493,7 @@ def fill_page(page):
     js_teams = json.dumps(teams).replace("<", "\\u003c")
     return (page.replace("__UNITUP__", _h.escape(unit.upper())).replace("__UNIT__", _h.escape(unit))
             .replace("__BOT__", _h.escape(bot)).replace("__NUM__", _h.escape(num))
-            .replace("__TEAM0__", _h.escape(teams[0])).replace("__TEAM1__", _h.escape(teams[1]))
+            .replace("__TEAMBTNS__", "".join('<button data-t="%d">%s</button>' % (i, _h.escape(t)) for i, t in enumerate(teams)))
             .replace("__TEAMSJSON__", js_teams))
 
 
@@ -531,25 +535,35 @@ def reset_game(keep_names=True):
     cats, final, warnings, unit, teams = load_questions()
     old_teams = G.get("teams", list(DEFAULT_NAMES))
     names = G.get("names", list(teams))
-    if not keep_names or names == old_teams:     # follow questions.txt unless the host renamed a team
+    if not keep_names or names == old_teams or len(names) != len(teams):   # follow questions.txt unless renamed
         names = list(teams)
+    n = len(names)
     mascot_on, last_cheer = G.get("mascot_on", True), G.get("cheer", {"seq": 0, "teams": []})
     G.clear()
     G.update({
         "cats": cats, "final_q": final, "warnings": warnings, "unit": unit, "teams": teams,
-        "names": names, "scores": [0, 0],
+        "names": names, "scores": [0] * n,
         "used": [[False] * NROW for _ in range(NCAT)],
         "dd": [random.randrange(NCAT), random.randrange(1, NROW)],   # never on the 100 row
         "phase": "setup", "q": None,
-        "buzz": new_buzz(), "control": 0, "mascot_on": mascot_on, "cheer": last_cheer,
+        "buzz": new_buzz(n=n), "control": 0, "mascot_on": mascot_on, "cheer": last_cheer,
         "final": None, "seq": 0,
     })
     for w in warnings:
         print("  questions.txt: " + w)
 
 
-def new_buzz(state="locked"):
-    return {"state": state, "by": None, "at": 0.0, "out": [False, False], "early": [False, False], "seq": 0}
+def nteams():
+    return len(G.get("names") or DEFAULT_NAMES)
+
+
+def team_ok(team):
+    return isinstance(team, int) and 0 <= team < nteams()
+
+
+def new_buzz(state="locked", n=None):
+    n = n or nteams()
+    return {"state": state, "by": None, "at": 0.0, "out": [False] * n, "early": [False] * n, "seq": 0}
 
 
 def part_points(value, correct, n):
@@ -596,8 +610,8 @@ def closest_reveal(q):
     target = number_of(G["cats"][q["c"]]["clues"][q["r"]]["answer"])
     off = [None if g is None else abs(g - target) for g in q["guess"]]
     have = [o for o in off if o is not None]
-    winners = [t for t in (0, 1) if off[t] is not None and off[t] == min(have)] if have else []
-    gained = [q["value"] if t in winners else 0 for t in (0, 1)]
+    winners = [t for t in range(nteams()) if off[t] is not None and off[t] == min(have)] if have else []
+    gained = [q["value"] if t in winners else 0 for t in range(nteams())]
     for t in winners:
         G["scores"][t] += q["value"]
     if winners:
@@ -609,7 +623,7 @@ def closest_reveal(q):
 
 def write_allowed(team):
     q = G["q"]
-    return (G["phase"] == "question" and q and q.get("kind") == "list" and team in (0, 1)
+    return (G["phase"] == "question" and q and q.get("kind") == "list" and team_ok(team)
             and (not q["dd"] or q["dd_team"] == team))
 
 
@@ -627,7 +641,7 @@ def phone_write(team, d):
 
 def phone_guess(team, d):
     q = G["q"]
-    if G["phase"] != "question" or not q or q.get("kind") != "closest" or team not in (0, 1):
+    if G["phase"] != "question" or not q or q.get("kind") != "closest" or not team_ok(team):
         return "No number question right now"
     if q["revealed"]:
         return "Too late - answers are revealed"
@@ -641,7 +655,8 @@ def phone_guess(team, d):
 def host_action(a, d):
     q, b = G["q"], G["buzz"]
     if a == "names":
-        G["names"] = [str(n)[:24] or G["teams"][i] for i, n in enumerate(d.get("names", G["names"]))][:2]
+        new = [str(x)[:24] for x in d.get("names", G["names"])][:nteams()]
+        G["names"] = [(new[i] if i < len(new) else "") or G["names"][i] for i in range(nteams())]
     elif a == "start":
         G["phase"] = "board"
     elif a == "pick" and G["phase"] == "board":
@@ -658,9 +673,10 @@ def host_action(a, d):
                   "kind": kind, "n": len(clue["items"]),
                   "dd": dd, "dd_team": None, "wager": None}
         if kind == "closest":
-            G["q"].update(guess=[None, None], revealed=False, off=[None, None], gained=[0, 0], winners=[])
+            k = nteams()
+            G["q"].update(guess=[None] * k, revealed=False, off=[None] * k, gained=[0] * k, winners=[])
         if kind == "list":
-            G["q"].update(written=[None, None], written_show=False)   # answers typed on the phones
+            G["q"].update(written=[None] * nteams(), written_show=False)   # answers typed on the phones
         # Buzzers open the moment a normal buzz question appears (no reading lock).
         G["buzz"] = new_buzz("open" if kind == "buzz" and not dd else "closed")
         G["phase"] = "dd" if dd else "question"
@@ -677,7 +693,7 @@ def host_action(a, d):
     elif a == "closest_set" and G["phase"] == "question" and q and q["kind"] == "closest" and not q["revealed"]:
         t = int(d["team"])
         v = number_of(d.get("guess", ""))
-        if t in (0, 1) and v is not None:
+        if team_ok(t) and v is not None:
             q["guess"][t] = v
     elif a == "write_show" and G["phase"] == "question" and q and q["kind"] == "list":
         q["written_show"] = True
@@ -704,14 +720,16 @@ def host_action(a, d):
             if q["dd"] or all(b["out"]):
                 b["state"] = "closed"
             else:
-                b["state"] = "open"      # the other patrol may now buzz
+                b["state"] = "open"      # the other patrols may now buzz
     elif a == "apply" and G["phase"] == "question" and q and q["kind"] in ("list", "tie") and not q.get("applied"):
         # list: counts = number correct per patrol (0..n); tie: counts = 1 pass / 0 fail
         n = q["n"] if q["kind"] == "list" else 1
-        counts = [max(0, min(int(x or 0), n)) for x in d.get("counts", [0, 0])][:2]
-        teams = [q["dd_team"]] if q["dd"] else [0, 1]
+        k = nteams()
+        raw = list(d.get("counts") or [])[:k]
+        counts = [max(0, min(int(x or 0), n)) for x in raw] + [0] * (k - len(raw))
+        teams = [q["dd_team"]] if q["dd"] else list(range(k))
         val = q["wager"] if q["dd"] else q["value"]
-        gained, won = [0, 0], []
+        gained, won = [0] * k, []
         for t in teams:
             gained[t] = part_points(val, counts[t], n)
             G["scores"][t] += gained[t]
@@ -747,9 +765,10 @@ def host_action(a, d):
     elif a == "final_start":
         G["q"], G["buzz"] = None, new_buzz("closed")
         G["phase"] = "final"
-        G["final"] = {"stage": "wager", "wager": [None, None], "answer": [None, None],
-                      "revealed": [False, False], "judged": [None, None], "count": [None, None],
-                      "delta": [0, 0], "show": False}
+        k = nteams()
+        G["final"] = {"stage": "wager", "wager": [None] * k, "answer": [None] * k,
+                      "revealed": [False] * k, "judged": [None] * k, "count": [None] * k,
+                      "delta": [0] * k, "show": False}
     elif a == "final_clue" and G["final"]:
         G["final"]["stage"] = "clue"
     elif a == "final_reveal" and G["final"]:
@@ -776,8 +795,8 @@ def host_action(a, d):
             f["delta"][t] = w if f["judged"][t] else -w
         G["scores"][t] += f["delta"][t]
         if None not in f["judged"]:
-            s0, s1 = G["scores"]
-            cheer([0] if s0 > s1 else [1] if s1 > s0 else [0, 1])
+            top = max(G["scores"])
+            cheer([i for i, v in enumerate(G["scores"]) if v == top])
     elif a == "final_answer" and G["final"]:
         G["final"]["show"] = True
     elif a == "to_board":
@@ -820,7 +839,7 @@ def host_state():
         out["q"] = dict(q, category=G["cats"][q["c"]]["name"], clue=clue["clue"],
                         answer="" if q["kind"] == "tie" else clue["answer"], items=clue["items"],
                         image=clue["image"], answer_image=clue["answer_image"],
-                        max_wager=[max_wager(0), max_wager(1)])
+                        max_wager=[max_wager(i) for i in range(nteams())])
     else:
         out["q"] = None
     if G["final"]:
@@ -832,7 +851,7 @@ def host_state():
     else:
         out["final"] = None
     now = time.time()
-    out["phones"] = [sum(1 for t, ts in PHONES.values() if t == i and now - ts < 3) for i in (0, 1)]
+    out["phones"] = [sum(1 for t, ts in PHONES.values() if t == i and now - ts < 3) for i in range(nteams())]
     out["seq"] = G["seq"]
     return out
 
@@ -842,10 +861,9 @@ def phone_state(team, cid):
     if cid:
         PHONES[cid] = (team, now)
     s = {"names": G["names"], "scores": G["scores"], "phase": G["phase"], "team": team}
-    if team not in (0, 1):
+    if not team_ok(team):
         return s
     b, q = G["buzz"], G["q"]
-    other = 1 - team
     status = "wait"
     if G["phase"] == "question" and q:
         if q["dd"]:
@@ -874,7 +892,7 @@ def phone_state(team, cid):
         status = "dd"
         s["dd_name"] = ""
     s["status"] = status
-    s["other"] = G["names"][other]
+    s["other"] = G["names"][b["by"]] if b.get("by") is not None and team_ok(b["by"]) else "Another patrol"
     s["timer"] = answer_timer() if status in ("first", "other", "dd") else None
     if write_allowed(team):
         q = G["q"]
@@ -891,7 +909,7 @@ def phone_state(team, cid):
 
 def phone_final(team, d):
     f = G["final"]
-    if not f or team not in (0, 1):
+    if not f or not team_ok(team):
         return "no final"
     if "wager" in d and f["stage"] == "wager":
         try:
@@ -1187,7 +1205,7 @@ class Handler(BaseHTTPRequestHandler):
                     team = int(d.get("team"))
                 except (TypeError, ValueError):
                     team = -1
-                res = do_buzz(team) if team in (0, 1) else "idle"
+                res = do_buzz(team) if team_ok(team) else "idle"
                 G["seq"] += 1
                 body = {"result": res, "state": phone_state(team, cid)}
             elif u == "/api/final":
@@ -1261,6 +1279,31 @@ button.green{background:#11a84a}button.red{background:#d22}button.grey{backgroun
 .team.buzzed{background:var(--gold);color:#000;transform:scale(1.04);box-shadow:0 0 4vh var(--gold)}
 .team.buzzed .tscore{color:#000;text-shadow:none}
 .team.lockedout{background:#3a0a0a;outline-color:#a22}
+/* 3+ teams: smaller boxes; 5+ teams: compact */
+body.n3 .team,body.n4 .team{flex:1 1 0;min-width:0}
+body.many .team{flex:1 1 0;min-width:0}
+body.many .team .tname{font-size:1.7vh;text-align:center;line-height:1.1;padding:0 .4vh;overflow:hidden;max-height:4vh}
+body.many .team .tscore{font-size:4vh}
+body.many .team .adj{display:none}body.many .team .ctrl{font-size:1.1vh}body.many .team .tflag{font-size:1.1vh}
+body.many #title{flex:0 0 19vw;align-items:flex-start;padding-left:.6vh}body.many #title .t2{font-size:4.4vh}body.many #title .t1{font-size:1.8vh;letter-spacing:.2em}
+body.many #mascot{height:9vh;width:6.75vh}
+body.n3 .team .tname,body.n4 .team .tname{font-size:2.3vh;text-align:center}
+#ovSetup .names{flex-wrap:wrap;justify-content:center;max-width:94vw}
+body.many #ovSetup .names input{width:17vw;font-size:2.4vh}body.n3 #ovSetup .names input,body.n4 #ovSetup .names input{width:20vw}
+body.many #ovDD .pick button{font-size:2.4vh;padding:.4em .8em}
+body.many .fcards,body.n3 .fcards,body.n4 .fcards{flex-wrap:wrap;justify-content:center;gap:1.4vh}
+body.n3 .fcard,body.n4 .fcard{width:21vw}
+body.many .fcard{width:17vw;min-height:12vh;padding:1vh 1vh;gap:.4vh}
+body.many .fcard .fn{font-size:1.9vh}body.many .fcard .fa{font-size:2.4vh}body.many .fcard .fw,body.many .fcard .st{font-size:1.8vh}
+body.many .fcard button{font-size:1.8vh!important;padding:.2em .5em}body.many .fcard .small{font-size:1.5vh}
+#qclose,#qscore,#qwrite{flex-wrap:wrap}
+body.many #qclose .cc{min-width:0;width:17vw;padding:.6vh .8vw;font-size:1.9vh}body.many #qclose .cc .g{font-size:3.4vh}
+body.many #qclose .cc .o{font-size:1.6vh}body.many #qclose .cc input{width:5em;font-size:1.6vh}
+body.n3 #qclose .cc,body.n4 #qclose .cc{min-width:0;width:21vw}
+body.many #qscore{gap:.8vh 1vw}body.many .spn{font-size:1.9vh;padding:.5vh 1vh;gap:.6vh}body.many .spn button{font-size:2vh}
+body.many .spn input{width:4.5vh;font-size:2.2vh}body.many .spn .pts{min-width:6vh;font-size:2.2vh}body.many .spn .of{font-size:1.7vh}
+body.many #qwrite{gap:.8vh}body.many #qwrite .wc{max-width:none;flex:0 0 18vw;padding:.5vh .6vw}
+body.many #qwrite .wn{font-size:1.6vh}body.many #qwrite .wt{font-size:1.8vh;max-height:9vh}
 #title{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
 #title .t1{font-size:2.6vh;letter-spacing:.5em;color:#ddd;padding-left:.5em}
 #title .t2{font-size:8vh;color:var(--gold);text-shadow:.4vh .4vh 0 #000, 0 0 2vh #3040ff;letter-spacing:.03em;font-style:italic}
@@ -1404,24 +1447,20 @@ input{font-family:var(--head);font-size:3.5vh;padding:.3em .5em;border-radius:.4
 #fwin{font-size:5vh;color:var(--gold);margin-bottom:7vh}
 </style></head><body>
 <div id="top">
-  <div class="team" id="t0"><div class="ctrl"></div><div class="tname" title="Click to rename"></div><div class="tscore" title="Click to set score"></div>
-    <div class="adj"><button data-t="0" data-d="-100">&minus;100</button><button data-t="0" data-d="100">+100</button></div><div class="ph"></div><div class="tflag"></div></div>
   <div id="title"><div class="t1">__UNITUP__</div><div class="t2">JEOPARDY!</div></div>
-  <div class="team" id="t1"><div class="ctrl"></div><div class="tname" title="Click to rename"></div><div class="tscore" title="Click to set score"></div>
-    <div class="adj"><button data-t="1" data-d="-100">&minus;100</button><button data-t="1" data-d="100">+100</button></div><div class="ph"></div><div class="tflag"></div></div>
 </div>
 <div id="board"></div>
 <div id="foot"><span class="join">Buzzers: <b>__JOIN__</b> &middot; Code: <b class="room"></b></span><span id="conn"></span><span class="sp"></span>
-  <span>Buzzers open when a clue appears &middot; A / L = keyboard buzz &middot; F11 = full screen</span>
+  <span>Buzzers open when a clue appears &middot; <span id="keyfoot">A / L = keyboard buzz</span> &middot; F11 = full screen</span>
   <button id="bFS" class="hide" title="Back to full screen">&#x26F6; Full screen</button><button id="bQR">Join QR</button><button id="bMascot"></button><button id="bFinal">Final Jeopardy</button><button id="bNew" class="grey">New game</button></div>
 
 <div class="ov show" id="ovSetup">
   <div id="title"><div class="t1">__UNITUP__</div><div class="t2" style="font-size:11vh">JEOPARDY!</div></div>
-  <div class="names"><input id="n0" maxlength="24"><span style="font-size:4vh">vs</span><input id="n1" maxlength="24"></div>
+  <div class="names" id="names"></div>
   <div class="qrwrap"><img class="qrimg" alt="QR code"><div style="text-align:left"><div class="small">Scan with your phone camera, or type:</div><div class="url">__JOIN__</div>
     <div class="small" style="margin-top:1.5vh">Room code:</div><div class="roombig room"></div>
-    <div class="small" style="margin-top:2vh">Phones connected: <b id="sp0">0</b> / <b id="sp1">0</b></div>
-    <div class="small">__WIFI__<br>No Wi-Fi? Use keys A and L as buzzers.</div></div></div>
+    <div class="small" style="margin-top:2vh" id="phlist"></div>
+    <div class="small">__WIFI__<br><span id="keyhelp">No Wi-Fi? Use keys A and L as buzzers.</span></div></div></div>
   <button class="gold" id="bStart" style="font-size:4vh">START GAME</button>
   <div class="warn" id="warns"></div>
 </div>
@@ -1450,7 +1489,7 @@ input{font-family:var(--head);font-size:3.5vh;padding:.3em .5em;border-radius:.4
 <div class="ov" id="ovDD">
   <h1>DAILY DOUBLE!</h1>
   <div class="small" style="font-size:3vh;margin-top:2vh">Which patrol is in control?</div>
-  <div class="pick"><button id="dd0"></button><button id="dd1"></button></div>
+  <div class="pick" id="ddpick"></div>
   <div class="small" style="font-size:3vh">Wager: <input id="ddw" type="number" min="0" step="100"> <span id="ddmax"></span></div>
   <div style="margin-top:3vh"><button class="gold" id="bDD" style="font-size:3.5vh">Show clue</button></div>
 </div>
@@ -1504,6 +1543,34 @@ input{font-family:var(--head);font-size:3.5vh;padding:.3em .5em;border-radius:.4
 
 <script>
 const TOKEN="__TOKEN__",DEF_TEAMS=__TEAMSJSON__;
+let NT=0;
+function ALL(){return [...Array(NT).keys()]}
+function placeMascot(){const m=$('mascot');if(!m||m.classList.contains('dance'))return;
+ if(NT===2){m.style.right='';m.style.left='';return}
+ const r=$('title').getBoundingClientRect();m.style.right='auto';m.style.left=(r.right-m.offsetWidth-6)+'px'}
+addEventListener('resize',placeMascot);
+function buildTeams(n){NT=n;
+ document.body.classList.toggle('many',n>4);document.body.classList.toggle('n3',n===3);document.body.classList.toggle('n4',n===4);
+ const top=$('top'),title=$('title');top.querySelectorAll('.team').forEach(e=>e.remove());
+ const left=Math.ceil(n/2);
+ for(let t=0;t<n;t++){const d=document.createElement('div');d.className='team';d.id='t'+t;
+  d.innerHTML='<div class="ctrl"></div><div class="tname" title="Click to rename"></div><div class="tscore" title="Click to set score"></div>'+
+   '<div class="adj"><button data-d="-100">&minus;100</button><button data-d="100">+100</button></div><div class="ph"></div><div class="tflag"></div>';
+  d.querySelectorAll('.adj button').forEach(b=>b.onclick=()=>api('score',{team:t,delta:+b.dataset.d}));
+  d.querySelector('.tname').onclick=async()=>{const v=await askText('Patrol name:',S.names[t]);if(v){const ns=S.names.slice();ns[t]=v;api('names',{names:ns})}};
+  d.querySelector('.tscore').onclick=async()=>{const v=await askText('Set '+S.names[t]+' score to:',S.scores[t]);if(v!==null&&v.trim()!==''&&!isNaN(+v))api('setscore',{team:t,score:Math.round(+v)})};
+  if(t<left)top.insertBefore(d,title);else top.appendChild(d)}
+ const nm=$('names');nm.innerHTML='';
+ for(let t=0;t<n;t++){if(n===2&&t===1){const v=document.createElement('span');v.style.fontSize='4vh';v.textContent='vs';nm.appendChild(v)}
+  const i=document.createElement('input');i.id='n'+t;i.maxLength=24;i.oninput=()=>{i.dataset.touched=1};nm.appendChild(i)}
+ const dp=$('ddpick');dp.innerHTML='';
+ for(let t=0;t<n;t++){const b=document.createElement('button');b.id='dd'+t;b.onclick=()=>{ddTeam=t;renderDD()};dp.appendChild(b)}
+ cnt=Array(n).fill(null);qKey='';
+ $('keyfoot').textContent=n===2?'A / L = keyboard buzz':'keys 1\u2013'+(n<10?n:'9, 0')+' = keyboard buzz';
+ $('keyhelp').textContent=n===2?'No Wi-Fi? Use keys A and L as buzzers.':'No phones? Keys 1\u2013'+(n<10?n:'9, 0')+' are buzzers for the teams in order.';
+ placeMascot();
+ ['qscore','qclose','qwrite','fcards'].forEach(id=>{if($(id))$(id).dataset.k=''});
+}
 let lastTick=-1,roomShown='',S=null,P=null,busy=false,AC=null,ddTeam=null,gridKey='',lastCheer=null,qKey='',cnt=[null,null],fcnt=[0,0];
 const $=id=>document.getElementById(id);
 let askDone=null;
@@ -1518,8 +1585,7 @@ function ac(){try{if(!AC)AC=new(window.AudioContext||window.webkitAudioContext)(
 function tone(f,d,type,vol,when){const c=ac();if(!c)return;when=when||0;const o=c.createOscillator(),g=c.createGain();o.type=type||'square';o.frequency.value=f;
  const t=c.currentTime+when;g.gain.setValueAtTime(vol||.2,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g);g.connect(c.destination);o.start(t);o.stop(t+d+.05)}
 const SND={
- buzz0(){tone(440,.15,'square',.25);tone(660,.4,'square',.25,.15)},
- buzz1(){tone(660,.15,'square',.25);tone(990,.4,'square',.25,.15)},
+ buzz(t){const f=[440,660,523,587,494,698,392,784,622,554][t%10];tone(f,.15,'square',.25);tone(f*1.5,.4,'square',.25,.15)},
  early(){tone(140,.6,'sawtooth',.3)},
  right(){[523,659,784,1047].forEach((f,i)=>tone(f,.3,'triangle',.35,i*.1))},
  wrong(){tone(110,.7,'sawtooth',.35)},
@@ -1537,8 +1603,9 @@ setInterval(poll,200);poll();
 function apply(s){
  const p=P||s;
  // sounds for things that happened
- if(s.buzz.state==='buzzed'&&(p.buzz.state!=='buzzed'||p.buzz.by!==s.buzz.by))SND['buzz'+s.buzz.by]();
- if((s.buzz.early[0]&&!p.buzz.early[0])||(s.buzz.early[1]&&!p.buzz.early[1]))SND.early();
+ if(s.names.length!==NT)buildTeams(s.names.length);
+ if(s.buzz.state==='buzzed'&&(p.buzz.state!=='buzzed'||p.buzz.by!==s.buzz.by))SND.buzz(s.buzz.by);
+ if(s.buzz.early.some((e,i)=>e&&!(p.buzz.early||[])[i]))SND.early();
  if(s.buzz.state==='open'&&p.buzz.state==='locked'&&s.phase==='question')SND.open();
  if(s.phase==='dd'&&p.phase!=='dd')SND.dd();
  if(lastCheer===null)lastCheer=s.cheer.seq;
@@ -1568,7 +1635,7 @@ function fmt(n){return (n<0?'-':'')+'$'+Math.abs(n).toLocaleString()}
 function fit(el,max){let f=max;el.style.fontSize=f+'vh';while(f>2.5&&(el.scrollHeight>el.clientHeight+2||el.scrollWidth>el.clientWidth+2)){f-=.3;el.style.fontSize=f+'vh'}}
 function render(){
  const s=S;
- for(const t of [0,1]){
+ for(const t of ALL()){
   const el=$('t'+t);el.querySelector('.tname').textContent=s.names[t];
   const sc=el.querySelector('.tscore');sc.textContent=fmt(s.scores[t]);sc.classList.toggle('neg',s.scores[t]<0);
   el.querySelector('.ph').textContent=s.phones[t]?('\u{1F4F1} '+s.phones[t]):'';
@@ -1584,7 +1651,8 @@ function render(){
  if(key!==gridKey){gridKey=key;buildGrid()}
  $('ovSetup').classList.toggle('show',s.phase==='setup');
  if(s.phase==='setup'){
-  for(const t of [0,1]){const i=$('n'+t);if(document.activeElement!==i&&!i.dataset.touched)i.value=s.names[t];$('sp'+t).textContent=s.phones[t]}
+  for(const t of ALL()){const i=$('n'+t);if(document.activeElement!==i&&!i.dataset.touched)i.value=s.names[t]}
+  $('phlist').textContent='Phones connected: '+(NT===2?s.phones.join(' / '):ALL().map(t=>s.names[t]+' '+s.phones[t]).join(' \u00B7 '));
   $('warns').innerHTML=(s.warnings||[]).map(w=>'&#9888; '+w.replace(/</g,'&lt;')).join('<br>');
  }
  $('ovQ').classList.toggle('show',s.phase==='question');
@@ -1607,7 +1675,7 @@ function pts(v,c,n){n=Math.max(1,n);c=Math.max(0,Math.min(c,n));return Math.floo
 function renderQ(){
  const s=S,q=s.q,b=s.buzz,ov=$('ovQ');
  const key=q.c+'/'+q.r+'/'+q.dd_team;
- if(key!==qKey){qKey=key;cnt=[q.kind==='list'?0:null,q.kind==='list'?0:null];$('qscore').dataset.k=''}
+ if(key!==qKey){qKey=key;cnt=Array(NT).fill(q.kind==='list'?0:null);$('qscore').dataset.k=''}
  $('qcat').textContent=q.category;
  $('qval').textContent=q.dd?('DAILY DOUBLE \u2013 '+s.names[q.dd_team]+' wagered '+fmt(q.wager)):fmt(q.value);
  const listShow=q.kind==='list'&&q.show, scoring=q.kind==='tie'||listShow;
@@ -1624,24 +1692,24 @@ function renderQ(){
  if(listShow&&ol.dataset.k!==key){ol.dataset.k=key;ol.innerHTML=q.items.map(t=>'<li>'+esc(t)+'</li>').join('');ol.classList.toggle('two',q.n>5);ol.classList.toggle('five',q.n===5)}
  const st=$('qstatus');let txt='',cls=b.state;
  if(q.kind==='list'){cls='open';cls='both';
-  txt=q.dd?(s.names[q.dd_team].toUpperCase()+': NAME AS MANY AS YOU CAN!'):(q.show?'How many did each patrol get right?':'\u270D BOTH PATROLS ANSWER \u2013 '+q.n+' answers');}
- else if(q.kind==='tie'){cls='both';txt=q.dd?(s.names[q.dd_team].toUpperCase()+': TIE IT!'):'\u{1FAA2} BOTH PATROLS TIE IT! \u2013 PASS or FAIL each patrol'}
- else if(q.kind==='closest'){cls='both';txt=q.revealed?(q.winners.length===2?'EXACT TIE \u2013 BOTH PATROLS WIN!':q.winners.length?s.names[q.winners[0]].toUpperCase()+' IS CLOSEST!':'No guesses'):'\u270D BOTH PATROLS WRITE A NUMBER \u2013 closest wins!'}
+  txt=q.dd?(s.names[q.dd_team].toUpperCase()+': NAME AS MANY AS YOU CAN!'):(q.show?'How many did each patrol get right?':'\u270D '+(NT===2?'BOTH PATROLS ANSWER':'EVERY PATROL ANSWERS')+' \u2013 '+q.n+' answers');}
+ else if(q.kind==='tie'){cls='both';txt=q.dd?(s.names[q.dd_team].toUpperCase()+': TIE IT!'):'\u{1FAA2} '+(NT===2?'BOTH PATROLS TIE':'EVERY PATROL TIES')+' IT! \u2013 PASS or FAIL each patrol'}
+ else if(q.kind==='closest'){cls='both';txt=q.revealed?(q.winners.length>1?'EXACT TIE \u2013 '+q.winners.map(t=>s.names[t].toUpperCase()).join(' & ')+' WIN!':q.winners.length?s.names[q.winners[0]].toUpperCase()+' IS CLOSEST!':'No guesses'):'\u270D '+(NT===2?'BOTH PATROLS':'EVERY PATROL')+' WRITES A NUMBER \u2013 closest wins!'}
  else if(q.dd){txt=q.show?'':(s.names[q.dd_team]+', your answer?');cls='closed'}
  else if(b.state==='locked')txt='\u{1F512} Buzzers locked \u2013 press SPACE when done reading';
  else if(b.state==='open')txt='BUZZERS OPEN!';
  else if(b.state==='buzzed')txt=s.names[b.by].toUpperCase()+' BUZZED IN!';
- else txt=q.show?'':(b.out[0]&&b.out[1]?'Nobody left to buzz \u2013 show the answer':'');
+ else txt=q.show?'':(b.out.every(x=>x)?'Nobody left to buzz \u2013 show the answer':'');
  if(s.timer!==null&&s.timer!==undefined){const left=Math.ceil(s.timer);txt+=left>0?'  \u23F1 '+left:'  \u23F0 TIME\u2019S UP!';
   if(left!==lastTick){if(left>0&&left<=3)tone(880,.08,'sine',.2);if(left===0&&lastTick>0)SND.timeup();lastTick=left}}else lastTick=-1;
  st.textContent=txt;st.className=cls;
- const outs=[];for(const t of [0,1])if(b.out[t])outs.push((b.early[t]?'\u26A0 '+s.names[t]+' buzzed early':'\u2716 '+s.names[t])+' \u2013 locked out');
+ const outs=[];for(const t of ALL())if(b.out[t])outs.push((b.early[t]?'\u26A0 '+s.names[t]+' buzzed early':'\u2716 '+s.names[t])+' \u2013 locked out');
  $('qouts').textContent=(q.dd||q.kind!=='buzz')?'':outs.join('   \u00B7   ');
  if(scoring)renderScore();
  if(q.kind==='closest')renderClose();
  const wr=q.kind==='list'&&q.written;ov.classList.toggle('write',!!wr);
  $('bWShow').classList.toggle('hide',!wr||q.written_show);
- if(wr){const box=$('qwrite'),teams=q.dd?[q.dd_team]:[0,1],wk=qKey+'|'+teams.join(',');
+ if(wr){const box=$('qwrite'),teams=q.dd?[q.dd_team]:ALL(),wk=qKey+'|'+teams.join(',');
   if(box.dataset.k!==wk){box.dataset.k=wk;box.innerHTML='';for(const t of teams){const d=document.createElement('div');d.className='wc';d.id='wc'+t;
    d.innerHTML='<div class="wn"></div><div class="wt"></div>';box.appendChild(d)}}
   for(const t of teams){const d=$('wc'+t);if(!d)continue;const w=q.written[t];
@@ -1658,7 +1726,7 @@ function renderQ(){
 }
 function renderScore(){
  const s=S,q=s.q,box=$('qscore');
- const teams=q.dd?[q.dd_team]:[0,1],val=q.dd?q.wager:q.value,n=q.kind==='list'?q.n:1;
+ const teams=q.dd?[q.dd_team]:ALL(),val=q.dd?q.wager:q.value,n=q.kind==='list'?q.n:1;
  const k=qKey+q.kind+s.names.join('|');
  if(box.dataset.k!==k){box.dataset.k=k;box.innerHTML='';
   for(const t of teams){const d=document.createElement('div');d.className='spn';d.id='sp_'+t;
@@ -1686,7 +1754,7 @@ function renderClose(){
  const s=S,q=s.q,box=$('qclose');
  const k=qKey+'|'+q.revealed+'|'+s.names.join('|');
  if(box.dataset.k!==k){box.dataset.k=k;box.innerHTML='';
-  for(const t of [0,1]){const d=document.createElement('div');d.className='cc';d.id='cc'+t;
+  for(const t of ALL()){const d=document.createElement('div');d.className='cc';d.id='cc'+t;
    d.innerHTML='<div class="n"></div><div class="g"></div><div class="o"></div>';
    if(!q.revealed){const e=document.createElement('div');e.className='o';e.style.marginTop='1vh';
     e.innerHTML='No phone? <input type="number" placeholder="number"> <button>Set</button>';
@@ -1695,7 +1763,7 @@ function renderClose(){
    box.appendChild(d)}
   if(q.revealed){const a=document.createElement('div');a.className='ans';a.id='ccans';box.appendChild(a)}
  }
- for(const t of [0,1]){const d=$('cc'+t);if(!d)continue;const g=q.guess[t];
+ for(const t of ALL()){const d=$('cc'+t);if(!d)continue;const g=q.guess[t];
   d.querySelector('.n').textContent=s.names[t];d.classList.toggle('win',q.revealed&&q.winners.includes(t));
   if(!q.revealed){d.querySelector('.g').textContent=g===null?'\u2026':'\u2714';d.querySelector('.o').textContent=g===null?'thinking\u2026':'answered'}
   else{d.querySelector('.g').textContent=g===null?'(none)':String(g);
@@ -1704,7 +1772,7 @@ function renderClose(){
 }
 function renderDD(){
  const s=S,q=s.q;if(ddTeam===null)ddTeam=s.control;
- for(const t of [0,1]){const b=$('dd'+t);b.textContent=s.names[t]+' ('+fmt(s.scores[t])+')';b.classList.toggle('sel',ddTeam===t)}
+ for(const t of ALL()){const b=$('dd'+t);b.textContent=s.names[t]+' ('+fmt(s.scores[t])+')';b.classList.toggle('sel',ddTeam===t)}
  $('ddmax').textContent='(0 to '+fmt(q.max_wager[ddTeam])+')';$('ddw').max=q.max_wager[ddTeam];
 }
 function renderF(){
@@ -1717,7 +1785,7 @@ function renderF(){
  const fc=$('fcards');
  const want=f.stage+JSON.stringify([f.revealed,f.judged,f.count,s.names]);
  if(fc.dataset.k!==want){fc.dataset.k=want;fc.innerHTML='';
-  for(const t of [0,1]){const d=document.createElement('div');d.className='fcard';d.id='fc'+t;
+  for(const t of ALL()){const d=document.createElement('div');d.className='fcard';d.id='fc'+t;
    d.innerHTML='<div class="fn"></div><div class="st"></div><div class="fa"></div><div class="fw"></div><div class="fx"></div>';fc.appendChild(d);
    const fx=d.querySelector('.fx');
    if(f.stage==='reveal'){
@@ -1740,7 +1808,7 @@ function renderF(){
     fx.appendChild(e);
    }}
  }
- for(const t of [0,1]){const d=$('fc'+t);d.querySelector('.fn').textContent=s.names[t]+' \u2013 '+fmt(s.scores[t]);
+ for(const t of ALL()){const d=$('fc'+t);d.querySelector('.fn').textContent=s.names[t]+' \u2013 '+fmt(s.scores[t]);
   let st='',fa='',fw='';
   if(f.stage==='wager')st=f.wager[t]===null?'waiting for wager\u2026':'\u2714 wager locked in';
   else if(f.stage==='clue')st=f.answer[t]===null?'thinking\u2026':'\u2714 answer in';
@@ -1749,19 +1817,14 @@ function renderF(){
   d.querySelector('.st').textContent=st;d.querySelector('.st').style.color=f.judged[t]===false?'#ff8080':'';d.querySelector('.fa').textContent=fa;d.querySelector('.fw').textContent=fw}
  if(f.kind==='list')$('fans').innerHTML=f.show?('Correct answers:<br><ol>'+f.items.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ol>'):'';
  else $('fans').textContent=f.show?('Correct answer: '+f.correct):'';
- let win='';if(f.judged[0]!==null&&f.judged[1]!==null){win=s.scores[0]===s.scores[1]?'IT\u2019S A TIE!':(s.names[s.scores[0]>s.scores[1]?0:1]+' WINS!')}
+ let win='';if(f.judged.every(j=>j!==null)){const top=Math.max(...s.scores),w=ALL().filter(t=>s.scores[t]===top);
+  win=w.length>1?('IT\u2019S A TIE: '+w.map(t=>s.names[t]).join(' & ')+'!'):(s.names[w[0]]+' WINS!')}
  $('fwin').textContent=win;
  $('bFClue').classList.toggle('hide',f.stage!=='wager');$('bFRev').classList.toggle('hide',f.stage!=='clue');
 }
 // buttons
-document.querySelectorAll('.adj button').forEach(b=>b.onclick=()=>api('score',{team:+b.dataset.t,delta:+b.dataset.d}));
-for(const t of [0,1]){
- $('t'+t).querySelector('.tname').onclick=async()=>{const n=await askText('Patrol name:',S.names[t]);if(n){const ns=S.names.slice();ns[t]=n;api('names',{names:ns})}};
- $('t'+t).querySelector('.tscore').onclick=async()=>{const n=await askText('Set '+S.names[t]+' score to:',S.scores[t]);if(n!==null&&n.trim()!==''&&!isNaN(+n))api('setscore',{team:t,score:Math.round(+n)})};
- $('dd'+t).onclick=()=>{ddTeam=t;renderDD()};
- $('n'+t).oninput=()=>{$('n'+t).dataset.touched=1};
-}
-$('bStart').onclick=async()=>{await api('names',{names:[$('n0').value.trim()||DEF_TEAMS[0],$('n1').value.trim()||DEF_TEAMS[1]]});api('start');
+buildTeams(DEF_TEAMS.length);
+$('bStart').onclick=async()=>{await api('names',{names:ALL().map(t=>$('n'+t).value.trim()||S.names[t]||DEF_TEAMS[t])});api('start');
  if(document.documentElement.requestFullscreen)document.documentElement.requestFullscreen().catch(()=>{})};
 function goFS(){if(document.documentElement.requestFullscreen&&!document.fullscreenElement)document.documentElement.requestFullscreen().catch(()=>{})}
 $('bFS').onclick=goFS;
@@ -1769,16 +1832,16 @@ setInterval(()=>{const fs=!!document.fullscreenElement||innerHeight>=screen.heig
 $('bQR').onclick=()=>$('ovQR').classList.add('show');$('ovQR').onclick=()=>$('ovQR').classList.remove('show');
 $('bMascot').onclick=()=>api('mascot',{on:!S.mascot_on});
 $('bFinal').onclick=async()=>{if(await ask('Start FINAL JEOPARDY now?'))api('final_start')};
-$('bNew').onclick=async()=>{if(await ask('Start a NEW GAME? Scores go back to 0 and questions.txt is re-loaded.')){ddTeam=null;['n0','n1'].forEach(i=>delete $(i).dataset.touched);api('newgame')}};
+$('bNew').onclick=async()=>{if(await ask('Start a NEW GAME? Scores go back to 0 and questions.txt is re-loaded.')){ddTeam=null;ALL().forEach(t=>delete $('n'+t).dataset.touched);api('newgame')}};
 $('bOpen').onclick=()=>api('open');
-$('bWShow').onclick=async()=>{const q=S.q,teams=q.dd?[q.dd_team]:[0,1];if(teams.some(t=>q.written[t]===null)&&!await ask('Not every patrol has sent answers. Show them anyway?'))return;api('write_show')};
+$('bWShow').onclick=async()=>{const q=S.q,teams=q.dd?[q.dd_team]:ALL();if(teams.some(t=>q.written[t]===null)&&!await ask('Not every patrol has sent answers. Show them anyway?'))return;api('write_show')};
 $('bCRev').onclick=async()=>{const q=S.q;if(q&&q.guess.some(g=>g===null)&&!await ask('Not every patrol has sent a number. Reveal anyway?'))return;api('closest_reveal')};
 $('bRight').onclick=()=>{SND.right();api('correct')};
 $('bWrong').onclick=()=>{SND.wrong();api('wrong')};
 $('bShow').onclick=()=>api('show');
 $('bApply').onclick=async()=>{const q=S.q;if(!q)return;
- if(q.kind==='tie'){const teams=q.dd?[q.dd_team]:[0,1];if(teams.some(t=>cnt[t]===null)&&!await ask('Not every patrol is marked PASS or FAIL. Unmarked counts as FAIL. Apply anyway?'))return}
- const c=[cnt[0]||0,cnt[1]||0];const any=(q.dd?[q.dd_team]:[0,1]).some(t=>c[t]>0);
+ if(q.kind==='tie'){const teams=q.dd?[q.dd_team]:ALL();if(teams.some(t=>cnt[t]===null)&&!await ask('Not every patrol is marked PASS or FAIL. Unmarked counts as FAIL. Apply anyway?'))return}
+ const c=ALL().map(t=>cnt[t]||0);const any=(q.dd?[q.dd_team]:ALL()).some(t=>c[t]>0);
  if(!any)SND.wrong();ddTeam=null;api('apply',{counts:c})};
 $('mascot').onclick=()=>api('cheer_test',{team:S?S.control:0});
 $('bBack').onclick=()=>{ddTeam=null;api('back')};
@@ -1794,8 +1857,9 @@ document.addEventListener('keydown',e=>{
  if(e.target.tagName==='INPUT'||!S)return;
  const k=e.key.toLowerCase();
  if(e.code==='Space'){e.preventDefault();if(S.phase==='question')api('open')}
- else if(k==='a')api('buzz',{team:0});
- else if(k==='l')api('buzz',{team:1});
+ else if(k==='a'&&NT===2)api('buzz',{team:0});
+ else if(k==='l'&&NT===2)api('buzz',{team:1});
+ else if(/^[0-9]$/.test(k)){const t=k==='0'?9:(+k-1);if(t<NT)api('buzz',{team:t})}
  else if(k==='escape')$('ovQR').classList.remove('show');
 });
 document.addEventListener('click',()=>ac(),{once:true});
@@ -1818,6 +1882,8 @@ html,body{margin:0;height:100%;font-family:'Arial Black',Arial,Helvetica,sans-se
 #rmsg{font-family:Arial;font-size:5vw;color:#ffd0d0;min-height:6vw}
 #pick{display:flex;flex-direction:column;gap:4vh;align-items:center;justify-content:center;height:100%;padding:4vw;text-align:center}
 #pick h1{color:#ffcc33;margin:0;font-size:9vw;text-shadow:3px 3px 0 #000}
+#pick{overflow-y:auto;justify-content:flex-start;padding-top:8vh}
+#pbtns{display:flex;flex-direction:column;gap:2.5vh;align-items:center;padding-bottom:4vh}
 #pick button{width:86vw;font-size:8vw;padding:5vh 0;border:0;border-radius:4vw;background:#000a6b;color:#fff;font-family:inherit;box-shadow:0 6px 0 #000}
 #main{display:none;flex-direction:column;height:100%}
 #hdr{display:flex;justify-content:space-between;align-items:center;padding:2vh 4vw;background:#000a6b;font-size:5vw}
@@ -1853,7 +1919,7 @@ html,body{margin:0;height:100%;font-family:'Arial Black',Arial,Helvetica,sans-se
  <input id="rc" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABC123">
  <button id="rj">Join</button><div id="rmsg"></div></div>
 <div id="pick"><h1>__UNITUP__<br>JEOPARDY</h1><div style="font-family:Arial;font-size:5vw">Which patrol are you?</div>
- <button id="p0">__TEAM0__</button><button id="p1">__TEAM1__</button></div>
+ <div id="pbtns">__TEAMBTNS__</div></div>
 <div id="main">
  <div id="hdr"><span id="nm"></span><span id="sc"></span><span id="sw">switch</span></div>
  <div id="btn" class="wait"><div id="big">WAIT</div><div id="sub"></div></div>
@@ -1883,7 +1949,7 @@ async function join(){const c=$('rc').value.toUpperCase().replace(/[^A-Z0-9]/g,'
 const TXT={wait:['WAIT','Waiting for the next question'],locked:['LOCKED','Host is reading. Buzz early and you are locked out!'],
  go:['BUZZ NOW!','First patrol to tap answers!'],first:["YOU'RE FIRST!",'Answer now!'],other:['TOO SLOW','#OTHER buzzed first'],
  early:['LOCKED OUT','You buzzed too early on this question'],out:['LOCKED OUT','Wait for the next question'],dd:['DAILY DOUBLE','#DD is answering'],
- both:['ANSWER!','Both patrols answer this one - no buzzing. Write down as many as you can!'],tie:['TIE IT!','Both patrols tie the knot - no buzzing']};
+ both:['ANSWER!','Every patrol answers this one - no buzzing. Write down as many as you can!'],tie:['TIE IT!','Every patrol ties the knot - no buzzing']};
 function beep(f,d){try{if(!AC)AC=new(window.AudioContext||window.webkitAudioContext)();const o=AC.createOscillator(),g=AC.createGain();o.frequency.value=f;o.type='square';
  g.gain.setValueAtTime(.2,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+d);o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+d)}catch(e){}}
 function vib(p){try{if(navigator.vibrate)navigator.vibrate(p)}catch(e){}}
@@ -1899,7 +1965,9 @@ setInterval(poll,200);poll();
 function apply(s){S=s;render()}
 function render(){
  const s=S;
- $('p0').textContent=s.names[0];$('p1').textContent=s.names[1];
+ const pb=$('pbtns');if(pb.children.length!==s.names.length){pb.innerHTML='';s.names.forEach((n,i)=>{const b=document.createElement('button');b.dataset.t=i;pb.appendChild(b)})}
+ s.names.forEach((n,i)=>{if(pb.children[i].textContent!==n)pb.children[i].textContent=n});
+ if(team!==null&&team>=s.names.length){team=null;localStorage.removeItem('j649team')}
  if(team===null){$('pick').style.display='flex';$('main').style.display='none';return}
  $('pick').style.display='none';$('main').style.display='flex';
  $('nm').textContent=s.names[team];$('sc').textContent=(s.scores[team]<0?'-$':'$')+Math.abs(s.scores[team]);
@@ -1948,8 +2016,7 @@ function press(e){e.preventDefault();if(team===null)return;post('/api/buzz',{})}
 $('btn').addEventListener('touchstart',press,{passive:false});
 $('btn').addEventListener('mousedown',press);
 $('rj').onclick=join;$('rc').addEventListener('keydown',e=>{if(e.key==='Enter')join()});
-$('p0').onclick=()=>{team=0;localStorage.setItem('j649team',0);last='';poll()};
-$('p1').onclick=()=>{team=1;localStorage.setItem('j649team',1);last='';poll()};
+$('pbtns').onclick=e=>{const b=e.target.closest('button');if(!b)return;team=+b.dataset.t;localStorage.setItem('j649team',team);last='';poll()};
 $('sw').onclick=()=>{if(confirm('Switch patrol?')){team=null;localStorage.removeItem('j649team');render()}};
 $('bwr').onclick=async()=>{const v=$('wt').value.trim();if(!v)return;const j=await post('/api/write',{text:v});if(j.result&&j.result!=='ok')alert(j.result)};
 $('bc').onclick=async()=>{const v=$('cg').value.trim();if(v==='')return;const j=await post('/api/guess',{guess:v});if(j.result&&j.result!=='ok')alert(j.result)};

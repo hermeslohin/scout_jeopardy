@@ -3,8 +3,9 @@
 # ==============================================================
 #  How to edit (any text editor works: Notepad, TextEdit...):
 #
-#   * UNIT: and TEAMS: (below) set your troop/pack and the two
-#       team names. They must come BEFORE the first category.
+#   * UNIT: and TEAMS: (below) set your troop/pack and the team
+#       names: 2 to 10 teams, separated by commas. They must come
+#       BEFORE the first category.
 #   * A line WITHOUT a "|" is a CATEGORY name.
 #   * Under it, write 5 clue lines:   value | clue | answer
 #   * Optional picture:  value | clue | answer | image=bowline.svg

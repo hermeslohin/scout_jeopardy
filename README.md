@@ -42,13 +42,13 @@ A **Jeopardy!-style quiz game for Scouts BSA troops and Cub Scout packs**. The g
 
 Keep the black window open while you play. Closing it stops the game.
 
-> **No phones or no Wi-Fi?** Use the keyboard as buzzers: **A** = first team, **L** = second team.
+> **No phones or no Wi-Fi?** Use the keyboard as buzzers: **A** = first team, **L** = second team. With 3 or more teams, use keys **1 to 9** and **0** (team 10).
 
 ---
 
 ## 2. Change the troop or pack number and team names
 
-The unit name and the two team names are at the **top of `questions.txt`**:
+The unit name and the team names (**2 to 10 teams**) are at the **top of `questions.txt`**:
 
 ```text
 UNIT: Troop 649
@@ -63,9 +63,12 @@ Step by step:
    UNIT: Pack 61
    ```
    This changes the board title (**PACK 61 JEOPARDY!**), the phone page, the browser tab titles and the mascot's name and badge (**Scoutbot 61**).
-3. Change the `TEAMS:` line to your two team names, **separated by a comma**:
+3. Change the `TEAMS:` line to your team names, **separated by commas**. You can list **2 to 10** patrols, dens or teams. All of them play at once, and each gets its own score box and phone buzzer:
    ```text
    TEAMS: Wolf Den, Bear Den
+   ```
+   ```text
+   TEAMS: Lions, Tigers, Wolves, Bears, Webelos, Arrow of Light
    ```
 4. Save the file.
 5. On the board click **New game** (or close the game and start it again).
@@ -73,7 +76,12 @@ Step by step:
 Rules:
 
 - Keep `UNIT:` and `TEAMS:` **above the first category**.
-- `TEAMS:` must have exactly two names. A team name can be up to 24 characters.
+- `TEAMS:` needs **2 to 10** names. If you list more than 10, only the first 10 are used (and the start screen shows a warning). A team name can be up to 24 characters.
+- With 2 teams, the board looks like the screenshot above. With 3 to 10 teams, the score boxes get smaller so they all fit across the top of the board.
+- Keyboard buzzers: with 2 teams, **A** and **L**. With 3 or more teams, keys **1 to 9** are teams 1 to 9 and **0** is team 10.
+- Each phone picks its team from a list when it joins.
+
+![A Pack 61 game with 10 teams](docs/ten-teams.png)
 - During a game, you can also click a team name on the board to rename it for that game only.
 
 ---
@@ -119,7 +127,7 @@ The game works out each question's type from its answer:
 | **Buzz** (normal) | `100 \| This animal sprays a terrible smell \| Skunk` | Buzzers open as soon as the clue appears. The first team to tap answers. |
 | **List** (partial credit) | answer with **commas** | Both teams type their answers on their phones (or write them on paper). No buzzing and no clock. Points = value × (number right ÷ number of answers). |
 | **Tie-it** (knots) | answer is just **`x`**, plus a picture | Both teams tie the knot. The host marks PASS or FAIL for each team. |
-| **Closest wins** | add **`\| type=closest`**, with a **number** answer | Each team types a number on its phone. The closest team gets the points, and an exact tie pays both. |
+| **Closest wins** | add **`\| type=closest`**, with a **number** answer | Each team types a number on its phone. The closest team gets the points, and an exact tie pays every tied team. |
 
 **Buzz:**
 
@@ -188,7 +196,7 @@ This star sits almost exactly above the North Pole | Polaris (the North Star)
 - **Mascot: ON/OFF** turns the dancing robot on or off. Click the robot to make him dance any time.
 - **Join QR** shows the QR code and room code again for late arrivals.
 - **New game** resets the scores, reloads `questions.txt` and makes a **new room code**. Phones from the last game are asked for the new code (or can scan the QR again).
-- **Keys:** **A** and **L** are keyboard buzzers for the two teams, and **F11** is full screen.
+- **Keys:** **A** and **L** are keyboard buzzers for two teams (with 3 to 10 teams: **1 to 9** and **0**), and **F11** is full screen.
 
 **On the phones:** tap the big button to buzz. For number and Final questions, type the answer and tap **Send**. Tap **switch** at the top to change teams.
 
@@ -230,7 +238,7 @@ Run `./deploy.sh` again after you change `jeopardy.py` or the host key.
 | `HOST_KEY` | board password. Turns on hosted mode. deploy.sh reads it from `HOST_KEY_FILE` | *(off)* |
 | `PUBLIC_URL` | address shown on the board and in the QR code | `http://<LAN address>:<PORT>` |
 | `PORT` | port to listen on | `8649` |
-| `UNIT`, `TEAMS` | override the `UNIT:` / `TEAMS:` lines in questions.txt | *(from questions.txt)* |
+| `UNIT`, `TEAMS` | override the `UNIT:` / `TEAMS:` lines in questions.txt (`TEAMS` = 2 to 10 names, comma-separated) | *(from questions.txt)* |
 | `ANSWER_SECS` | seconds to answer after buzzing in (`0` = no clock) | `6` |
 
 > Never commit `jeopardy.env` or the host key file. Both are already listed in `.gitignore`.
