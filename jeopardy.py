@@ -51,9 +51,9 @@ PUBLIC_URL = (os.environ.get("PUBLIC_URL") or "").strip().rstrip("/")
 COOKIE = "j649host"
 COOKIE_VAL = hmac.new(HOST_KEY.encode("utf-8"), b"troop649-jeopardy-host-v1", hashlib.sha256).hexdigest() if HOSTED else ""
 try:   # seconds to answer after buzzing in (and on a spoken Daily Double); 0 = no timer
-    ANSWER_SECS = max(0, int(os.environ.get("ANSWER_SECS") or 10))
+    ANSWER_SECS = max(0, int(os.environ.get("ANSWER_SECS") or 6))
 except ValueError:
-    ANSWER_SECS = 10
+    ANSWER_SECS = 6
 MAX_BODY = 4096          # bytes; phones and the board never send more than a few hundred
 MAX_PHONES = 300         # connected-phone entries kept for the "phones connected" counter
 
@@ -653,7 +653,8 @@ def host_action(a, d):
         kind = clue["kind"]
         if dd and kind == "closest":
             kind = "buzz"          # Daily Double: the patrol in control just answers; host marks right/wrong
-        G["q"] = {"c": c, "r": r, "value": clue["value"], "show": kind == "tie",
+        G["qid"] = G.get("qid", 0) + 1
+        G["q"] = {"c": c, "r": r, "value": clue["value"], "show": kind == "tie", "id": G["qid"],
                   "kind": kind, "n": len(clue["items"]),
                   "dd": dd, "dd_team": None, "wager": None}
         if kind == "closest":
@@ -868,6 +869,7 @@ def phone_state(team, cid):
             status = "first" if b["by"] == team else "other"
         s["value"] = q["value"]
         s["category"] = G["cats"][q["c"]]["name"]
+        s["qid"] = q.get("id")
     elif G["phase"] == "dd":
         status = "dd"
         s["dd_name"] = ""
@@ -1870,7 +1872,7 @@ html,body{margin:0;height:100%;font-family:'Arial Black',Arial,Helvetica,sans-se
 const $=id=>document.getElementById(id);
 let team=localStorage.getItem('j649team');team=team===null?null:+team;
 let cid=localStorage.getItem('j649cid');if(!cid){cid=Math.random().toString(36).slice(2);localStorage.setItem('j649cid',cid)}
-let S=null,last='',busy=false,AC=null,fails=0,needRoom=false,tick=-1;
+let S=null,last='',busy=false,AC=null,fails=0,needRoom=false,tick=-1,lastQid=null;
 let room=(new URLSearchParams(location.search).get('room')||'').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,6);
 if(room){localStorage.setItem('j649room',room);history.replaceState(null,'',location.pathname)}else room=localStorage.getItem('j649room')||'';
 function askRoom(msg){needRoom=true;$('room').style.display='flex';$('pick').style.display='none';$('main').style.display='none';$('rmsg').textContent=msg||''}
@@ -1902,6 +1904,8 @@ function render(){
  $('pick').style.display='none';$('main').style.display='flex';
  $('nm').textContent=s.names[team];$('sc').textContent=(s.scores[team]<0?'-$':'$')+Math.abs(s.scores[team]);
  const fin=s.phase==='final'&&s.final;
+ const qid=s.phase==='question'?(s.qid||0):0;
+ if(qid!==lastQid){lastQid=qid;$('wt').value='';$('cg').value=''}
  const st=s.status||'wait',cl=!fin&&st==='closest',wrt=!fin&&!!s.write;
  $('wr').style.display=wrt?'flex':'none';
  if(wrt){$('btn').style.display='none';$('fin').style.display='none';$('cl').style.display='none';const w=s.write;

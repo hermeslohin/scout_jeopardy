@@ -175,11 +175,11 @@ This star sits almost exactly above the North Pole | Polaris (the North Star)
 
 - **Click a dollar amount** to open a clue, and read it out loud.
 - **Buzz questions:** buzzers are **open right away**, and phones say **BUZZ NOW!** The first team to tap locks out the other team.
-  - **10-second answer clock:** after a team buzzes in, the board and their phone count down from 10. At zero the board shows **TIME'S UP!** with a sound, and you still decide Correct or Wrong. The clock also runs on a Daily Double after you show the clue. Write-it-down, tie-it, closest-wins and Final questions have no clock.
+  - **6-second answer clock:** after a team buzzes in, the board and their phone count down from 6. At zero the board shows **TIME'S UP!** with a sound, and you still decide Correct or Wrong. The clock also runs on a Daily Double after you show the clue. Write-it-down, tie-it, closest-wins and Final questions have no clock.
   - **✔ Correct:** the team gets the points and picks next. Scoutbot dances.
   - **✘ Wrong:** the team loses the points, and buzzing reopens for the other team.
   - **Show answer** reveals the answer. **Back to board** closes the clue, and **Put tile back** closes it without using it up.
-- **List (write-it-down) questions:** each team types its answers on its phone and taps **Send answers**. They can change them until you reveal. The board shows "✔ answered" but hides the answers until you click **Show patrol answers**. Then click **Show answer**, set how many each team got right, and click **Apply scores**. Teams can also use paper.
+- **List (write-it-down) questions:** each team types its answers on its phone and taps **Send answers**. They can change them until you reveal. The phone's answer box is cleared for every new question. The board shows "✔ answered" but hides the answers until you click **Show patrol answers**. Then click **Show answer**, set how many each team got right, and click **Apply scores**. Teams can also use paper.
 - **Tie-it questions:** mark PASS or FAIL for each team, then click **Apply scores**.
 - **Closest-wins questions:** wait for both teams to show "answered", then click **Reveal guesses**. If a team has no phone, type its number into the box on the board.
 - **Daily Double:** one tile hides it. Choose the team in control, type its wager and click **Show clue**. Only that team answers (no buzzers).
@@ -231,7 +231,7 @@ Run `./deploy.sh` again after you change `jeopardy.py` or the host key.
 | `PUBLIC_URL` | address shown on the board and in the QR code | `http://<LAN address>:<PORT>` |
 | `PORT` | port to listen on | `8649` |
 | `UNIT`, `TEAMS` | override the `UNIT:` / `TEAMS:` lines in questions.txt | *(from questions.txt)* |
-| `ANSWER_SECS` | seconds to answer after buzzing in (`0` = no clock) | `10` |
+| `ANSWER_SECS` | seconds to answer after buzzing in (`0` = no clock) | `6` |
 
 > Never commit `jeopardy.env` or the host key file. Both are already listed in `.gitignore`.
 
