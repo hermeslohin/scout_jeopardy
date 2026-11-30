@@ -1940,11 +1940,11 @@ let team=localStorage.getItem('j649team');team=team===null?null:+team;
 let cid=localStorage.getItem('j649cid');if(!cid){cid=Math.random().toString(36).slice(2);localStorage.setItem('j649cid',cid)}
 let S=null,last='',busy=false,AC=null,fails=0,needRoom=false,tick=-1,lastQid=null;
 let room=(new URLSearchParams(location.search).get('room')||'').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,6);
-if(room){localStorage.setItem('j649room',room);history.replaceState(null,'',location.pathname)}else room=localStorage.getItem('j649room')||'';
+if(room){localStorage.setItem('j649room',room);history.replaceState(null,'',location.pathname);team=null;localStorage.removeItem('j649team')}else room=localStorage.getItem('j649room')||'';
 function askRoom(msg){needRoom=true;$('room').style.display='flex';$('pick').style.display='none';$('main').style.display='none';$('rmsg').textContent=msg||''}
 async function join(){const c=$('rc').value.toUpperCase().replace(/[^A-Z0-9]/g,'');if(c.length!==6){$('rmsg').textContent='The code has 6 letters/numbers';return}
  try{const r=await fetch('api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({room:c})});
-  if(r.ok){room=c;localStorage.setItem('j649room',c);needRoom=false;$('room').style.display='none';last='';poll();return}
+  if(r.ok){room=c;localStorage.setItem('j649room',c);needRoom=false;team=null;localStorage.removeItem('j649team');$('room').style.display='none';last='';poll();return}
   $('rmsg').textContent=r.status===429?'Too many wrong codes - wait a minute':'That code is not right. Check the screen.'}catch(e){$('rmsg').textContent='Can\'t reach the game'}}
 const TXT={wait:['WAIT','Waiting for the next question'],locked:['LOCKED','Host is reading. Buzz early and you are locked out!'],
  go:['BUZZ NOW!','First patrol to tap answers!'],first:["YOU'RE FIRST!",'Answer now!'],other:['TOO SLOW','#OTHER buzzed first'],

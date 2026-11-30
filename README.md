@@ -79,7 +79,7 @@ Rules:
 - `TEAMS:` needs **2 to 10** names. If you list more than 10, only the first 10 are used (and the start screen shows a warning). A team name can be up to 24 characters.
 - With 2 teams, the board looks like the screenshot above. With 3 to 10 teams, the score boxes get smaller so they all fit across the top of the board.
 - Keyboard buzzers: with 2 teams, **A** and **L**. With 3 or more teams, keys **1 to 9** are teams 1 to 9 and **0** is team 10.
-- Each phone picks its team from a list when it joins.
+- Every time a phone scans the QR code (or types a room code), it shows **"Which patrol are you?"** and the player taps their team. Reloading the page keeps the team they picked.
 
 ![A Pack 61 game with 10 teams](docs/ten-teams.png)
 - During a game, you can also click a team name on the board to rename it for that game only.
