@@ -1,0 +1,80 @@
+# ==============================================================
+#  SCOUT JEOPARDY  -  QUESTIONS FILE
+# ==============================================================
+#  How to edit (any text editor works: Notepad, TextEdit...):
+#
+#   * UNIT: and TEAMS: (below) set your troop/pack and the two
+#       team names. They must come BEFORE the first category.
+#   * A line WITHOUT a "|" is a CATEGORY name.
+#   * Under it, write 5 clue lines:   value | clue | answer
+#   * Optional picture:  value | clue | answer | image=bowline.svg
+#       image=        shows the picture with the clue AND the answer
+#       answer_image= shows it only when the answer is revealed
+#       (pictures live in the images/ folder next to jeopardy.py)
+#   * Answer with commas = LIST question (score how many each
+#       patrol got right).  Answer of just "x" = TIE-IT question
+#       (both patrols tie the knot; host marks PASS/FAIL each).
+#   * Add  | type=closest  for a CLOSEST-WINS number question
+#       (each patrol sends a number; nearest gets the points,
+#       an exact tie pays both). Example:
+#       500 | When did Scouting start? | 1907 | type=closest
+#   * Everything else is a normal BUZZ question (buzzers open as
+#       soon as the clue appears; first tap answers).
+#   * Use 6 categories, each with 5 clues (100 to 500).
+#   * The Final Jeopardy goes at the bottom:
+#         FINAL: category name
+#         clue | answer
+#   * Lines starting with # are notes and are ignored.
+#
+#  Save the file, then click "New game" on the board (or restart
+#  jeopardy.py) to load your changes. One Daily Double is hidden
+#  at random on the board each game.
+# ==============================================================
+
+UNIT: Troop 649
+TEAMS: Duck Inferno, The F1 Astronauts
+
+Knots
+100 | This knot, tied "right over left, left over right," joins two ropes of the same size | Square knot | answer_image=square-knot.svg
+200 | This knot makes a loop that will not slip: "the rabbit comes out of the hole, around the tree, and back down the hole" | Bowline | answer_image=bowline.svg
+300 | Tie a Clove Hitch | x | image=clove-hitch.svg
+400 | Tie a Square Knot | x | image=square-knot.svg
+500 | Tie a Bowline | x | image=bowline.svg
+
+First Aid
+100 | How many types of burns are there? | 3
+200 | Which is worse, hypothermia or frostbite? | Hypothermia
+300 | Write it down: What does the acronym RICE stand for? | Rest, Ice, Compression, Elevation
+400 | Write it down: What are the five common signals of a heart attack? | Uncomfortable pressure, Unusual sweating, Nausea, Shortness of breath, A feeling of weakness
+500 | Write it down: What are the 8 steps in the first aid method? | Check the scene, Call for help, Approach safely, Provide urgent treatment, Prevent further injury, Treat for shock, Make a thorough examination, Plan a course of action
+
+Fishing
+100 | This small float bobs on the water and dips under when a fish bites | Bobber (float)
+200 | This practice means gently letting a fish go back into the water unharmed | Catch and release
+300 | This sharp tip on a hook points backward to keep the fish from slipping off | Barb
+400 | This popular knot ties line to a hook: wrap the tag end 5 to 7 times around the line, then pass it back through the loop near the eye | (Improved) clinch or fisherman's knot
+500 | Maryland's state fish, called the rockfish by many Marylanders, is this striped fish | Striped bass
+
+Miscellaneous
+100 | Write it down: What is the order of the ranks? | Scout, Tenderfoot, Second Class, First Class, Star, Life, Eagle
+200 | What is the Scout motto and slogan? | Motto: Be prepared, Slogan: Do a good turn daily
+300 | How many Eagle-required merit badges are there? | 13 (21 is also acceptable)
+400 | What is the minimum number of merit badges needed for the Eagle rank? | 21
+500 | Write it down: When did Scouting start? | 1907 | type=closest
+
+Wildlife & Tracks
+100 | This black-and-white animal sprays a terrible smell when it is scared | Skunk
+200 | This masked animal leaves 5-toed tracks near water that look like tiny human hands | Raccoon
+300 | This common Maryland animal leaves a split, heart-shaped hoof print | White-tailed deer
+400 | Tracks with 4 round toes and usually no claw marks (the claws pull back in) were probably made by an animal from this family | Cat family (bobcat or house cat)
+500 | This venomous Maryland snake has tan and copper-brown bands shaped like hourglasses | Copperhead
+
+Leave No Trace
+100 | There are this many Leave No Trace principles | 7
+200 | Finish the saying for trash on the trail: "Pack it in, ___" | Pack it out
+300 | When nature calls and there is no toilet, dig a cathole about this deep | 6 to 8 inches
+400 | Camp, wash dishes and go to the bathroom at least this far from lakes and streams (about 70 big steps) | 200 feet
+500 | This is the FIRST of the 7 Leave No Trace principles | Plan Ahead and Prepare
+
+FINAL: Navigation
+This star sits almost exactly above the North Pole, and you can find it by following the two "pointer stars" at the end of the Big Dipper's cup | Polaris (the North Star)
