@@ -45,7 +45,8 @@ set -- -e HOST_KEY -e PUBLIC_URL
 [ -n "$ANSWER_SECS" ] && set -- "$@" -e ANSWER_SECS
 [ -n "$DD_SECS" ] && set -- "$@" -e DD_SECS
 [ -n "$TIE_SECS" ] && set -- "$@" -e TIE_SECS
-export PUBLIC_URL UNIT TEAMS ANSWER_SECS DD_SECS TIE_SECS
+[ -n "$WRITE_SECS" ] && set -- "$@" -e WRITE_SECS
+export PUBLIC_URL UNIT TEAMS ANSWER_SECS DD_SECS TIE_SECS WRITE_SECS
 HOST_KEY="$(head -n1 "$HOST_KEY_FILE")" docker run -d --name "$NAME" --restart unless-stopped \
   "$@" \
   --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \

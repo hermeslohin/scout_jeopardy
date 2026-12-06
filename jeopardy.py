@@ -58,6 +58,10 @@ try:   # seconds to tie the knot on a tie-it question, starting the moment it ap
     TIE_SECS = max(0, int(os.environ.get("TIE_SECS") or 120))
 except ValueError:
     TIE_SECS = 120
+try:   # seconds to write down answers on a write-it-down question, from the moment it appears; 0 = no timer
+    WRITE_SECS = max(0, int(os.environ.get("WRITE_SECS") or 120))
+except ValueError:
+    WRITE_SECS = 120
 try:   # seconds to answer a Daily Double once its clue is shown; 0 = no timer
     DD_SECS = max(0, int(os.environ.get("DD_SECS") or 30))
 except ValueError:
@@ -680,8 +684,8 @@ def host_action(a, d):
         G["q"] = {"c": c, "r": r, "value": clue["value"], "show": kind == "tie", "id": G["qid"],
                   "kind": kind, "n": len(clue["items"]),
                   "dd": dd, "dd_team": None, "wager": None}
-        if kind == "tie" and not dd:
-            G["q"]["timer_at"] = time.time()   # knot clock starts the moment patrols are told to tie
+        if kind in ("tie", "list") and not dd:
+            G["q"]["timer_at"] = time.time()   # knot / write-it-down clock starts the moment the clue appears
         if kind == "closest":
             k = nteams()
             G["q"].update(guess=[None] * k, revealed=False, off=[None] * k, gained=[0] * k, winners=[])
@@ -823,7 +827,9 @@ def answer_timer():
       (on a tie-it Daily Double, once the wager is set and the clue appears).
     - Daily Double (any other kind): DD_SECS (30 s) to answer once the clue is shown.
     - Normal buzz question: ANSWER_SECS after a patrol buzzes in.
-    Closest-number, normal write-it-down and Final Jeopardy are never timed."""
+    - Write-it-down: WRITE_SECS (2 min) from the moment the clue appears (on a Daily Double,
+      once the wager is set); stops when the patrol answers are shown.
+    Closest-number and Final Jeopardy are never timed."""
     q, b = G["q"], G["buzz"]
     if G["phase"] != "question" or not q:
         return None
@@ -831,6 +837,11 @@ def answer_timer():
         if not TIE_SECS or q.get("applied") or not q.get("timer_at"):
             return None
         return round(max(0.0, TIE_SECS - (time.time() - q["timer_at"])), 2)
+    if q["kind"] == "list":
+        if (not WRITE_SECS or q.get("applied") or q.get("show") or q.get("written_show")
+                or not q.get("timer_at")):
+            return None
+        return round(max(0.0, WRITE_SECS - (time.time() - q["timer_at"])), 2)
     if q["dd"]:
         if (not DD_SECS or q["dd_team"] is None or not q.get("timer_at") or q.get("show")
                 or q.get("applied") or q.get("judged_" + str(q["dd_team"]))):
@@ -845,7 +856,8 @@ def timer_total():
     q = G["q"]
     if not q:
         return ANSWER_SECS
-    return TIE_SECS if q["kind"] == "tie" else DD_SECS if q["dd"] else ANSWER_SECS
+    return (TIE_SECS if q["kind"] == "tie" else WRITE_SECS if q["kind"] == "list"
+            else DD_SECS if q["dd"] else ANSWER_SECS)
 
 
 def host_state():
@@ -916,7 +928,7 @@ def phone_state(team, cid):
         s["dd_name"] = ""
     s["status"] = status
     s["other"] = G["names"][b["by"]] if b.get("by") is not None and team_ok(b["by"]) else "Another patrol"
-    s["timer"] = answer_timer() if status in ("first", "other", "dd", "tie") else None
+    s["timer"] = answer_timer() if status in ("first", "other", "dd", "tie", "both") else None
     if write_allowed(team):
         q = G["q"]
         s["write"] = {"clue": G["cats"][q["c"]]["clues"][q["r"]]["clue"], "n": q["n"],
