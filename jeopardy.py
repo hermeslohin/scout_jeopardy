@@ -50,10 +50,18 @@ HOSTED = bool(HOST_KEY)
 PUBLIC_URL = (os.environ.get("PUBLIC_URL") or "").strip().rstrip("/")
 COOKIE = "j649host"
 COOKIE_VAL = hmac.new(HOST_KEY.encode("utf-8"), b"troop649-jeopardy-host-v1", hashlib.sha256).hexdigest() if HOSTED else ""
-try:   # seconds to answer after buzzing in (and on a spoken Daily Double); 0 = no timer
+try:   # seconds to answer after buzzing in on a normal question; 0 = no timer
     ANSWER_SECS = max(0, int(os.environ.get("ANSWER_SECS") or 6))
 except ValueError:
     ANSWER_SECS = 6
+try:   # seconds to tie the knot on a tie-it question, starting the moment it appears; 0 = no timer
+    TIE_SECS = max(0, int(os.environ.get("TIE_SECS") or 120))
+except ValueError:
+    TIE_SECS = 120
+try:   # seconds to answer a Daily Double once its clue is shown; 0 = no timer
+    DD_SECS = max(0, int(os.environ.get("DD_SECS") or 30))
+except ValueError:
+    DD_SECS = 30
 MAX_BODY = 4096          # bytes; phones and the board never send more than a few hundred
 MAX_PHONES = 300         # connected-phone entries kept for the "phones connected" counter
 
@@ -672,6 +680,8 @@ def host_action(a, d):
         G["q"] = {"c": c, "r": r, "value": clue["value"], "show": kind == "tie", "id": G["qid"],
                   "kind": kind, "n": len(clue["items"]),
                   "dd": dd, "dd_team": None, "wager": None}
+        if kind == "tie" and not dd:
+            G["q"]["timer_at"] = time.time()   # knot clock starts the moment patrols are told to tie
         if kind == "closest":
             k = nteams()
             G["q"].update(guess=[None] * k, revealed=False, off=[None] * k, gained=[0] * k, winners=[])
@@ -808,21 +818,34 @@ def host_action(a, d):
 
 
 def answer_timer():
-    """Seconds left to answer, or None when no answer clock is running.
-    Only spoken answers are timed: a buzz-in, or a Daily Double on a buzz question.
-    Write-it-down (list, closest), tie-it and Final Jeopardy are never timed."""
+    """Seconds left on the clock, or None when no clock is running.
+    - Tie-it: TIE_SECS (2 min) to tie the knot, starting the moment patrols are told to tie
+      (on a tie-it Daily Double, once the wager is set and the clue appears).
+    - Daily Double (any other kind): DD_SECS (30 s) to answer once the clue is shown.
+    - Normal buzz question: ANSWER_SECS after a patrol buzzes in.
+    Closest-number, normal write-it-down and Final Jeopardy are never timed."""
     q, b = G["q"], G["buzz"]
-    if not ANSWER_SECS or G["phase"] != "question" or not q or q["kind"] != "buzz" or q.get("show"):
+    if G["phase"] != "question" or not q:
         return None
-    if q["dd"]:
-        if q["dd_team"] is None or q.get("judged_" + str(q["dd_team"])) or not q.get("timer_at"):
+    if q["kind"] == "tie":
+        if not TIE_SECS or q.get("applied") or not q.get("timer_at"):
             return None
-        start = q["timer_at"]
-    elif b["state"] == "buzzed":
-        start = b["at"]
-    else:
+        return round(max(0.0, TIE_SECS - (time.time() - q["timer_at"])), 2)
+    if q["dd"]:
+        if (not DD_SECS or q["dd_team"] is None or not q.get("timer_at") or q.get("show")
+                or q.get("applied") or q.get("judged_" + str(q["dd_team"]))):
+            return None
+        return round(max(0.0, DD_SECS - (time.time() - q["timer_at"])), 2)
+    if not ANSWER_SECS or q["kind"] != "buzz" or q.get("show") or b["state"] != "buzzed":
         return None
-    return round(max(0.0, ANSWER_SECS - (time.time() - start)), 2)
+    return round(max(0.0, ANSWER_SECS - (time.time() - b["at"])), 2)
+
+
+def timer_total():
+    q = G["q"]
+    if not q:
+        return ANSWER_SECS
+    return TIE_SECS if q["kind"] == "tie" else DD_SECS if q["dd"] else ANSWER_SECS
 
 
 def host_state():
@@ -830,7 +853,7 @@ def host_state():
     out = {k: G[k] for k in ("names", "scores", "used", "phase", "control", "mascot_on", "cheer", "warnings")}
     out["room"] = ROOM
     out["timer"] = answer_timer()
-    out["timer_total"] = ANSWER_SECS
+    out["timer_total"] = timer_total()
     out["cats"] = [{"name": c["name"], "values": [x["value"] for x in c["clues"]]} for c in G["cats"]]
     b = dict(G["buzz"])
     out["buzz"] = b
@@ -893,7 +916,7 @@ def phone_state(team, cid):
         s["dd_name"] = ""
     s["status"] = status
     s["other"] = G["names"][b["by"]] if b.get("by") is not None and team_ok(b["by"]) else "Another patrol"
-    s["timer"] = answer_timer() if status in ("first", "other", "dd") else None
+    s["timer"] = answer_timer() if status in ("first", "other", "dd", "tie") else None
     if write_allowed(team):
         q = G["q"]
         s["write"] = {"clue": G["cats"][q["c"]]["clues"][q["r"]]["clue"], "n": q["n"],
@@ -1598,6 +1621,7 @@ async function api(action,extra){ac();try{const r=await fetch('api/host',{method
  body:JSON.stringify(Object.assign({token:TOKEN,action:action},extra||{}))});if(r.status===401){location.reload();return}const j=await r.json();if(j.state)apply(j.state);return j}catch(e){$('conn').textContent=' (server not reachable!)'}}
 async function poll(){if(busy)return;busy=true;try{const r=await fetch('api/state?host=1&token='+encodeURIComponent(TOKEN),{cache:'no-store',credentials:'same-origin'});if(r.status===401){location.reload();return}apply(await r.json());$('conn').textContent=''}
  catch(e){$('conn').textContent=' (server not reachable - is jeopardy.py still running?)'}busy=false}
+function mmss(n){return n>=60?Math.floor(n/60)+':'+String(n%60).padStart(2,'0'):n+'s'}
 setInterval(poll,200);poll();
 
 function apply(s){
@@ -1700,7 +1724,7 @@ function renderQ(){
  else if(b.state==='open')txt='BUZZERS OPEN!';
  else if(b.state==='buzzed')txt=s.names[b.by].toUpperCase()+' BUZZED IN!';
  else txt=q.show?'':(b.out.every(x=>x)?'Nobody left to buzz \u2013 show the answer':'');
- if(s.timer!==null&&s.timer!==undefined){const left=Math.ceil(s.timer);txt+=left>0?'  \u23F1 '+left:'  \u23F0 TIME\u2019S UP!';
+ if(s.timer!==null&&s.timer!==undefined){const left=Math.ceil(s.timer);txt+=left>0?'  \u23F1 '+mmss(left):'  \u23F0 TIME\u2019S UP!';
   if(left!==lastTick){if(left>0&&left<=3)tone(880,.08,'sine',.2);if(left===0&&lastTick>0)SND.timeup();lastTick=left}}else lastTick=-1;
  st.textContent=txt;st.className=cls;
  const outs=[];for(const t of ALL())if(b.out[t])outs.push((b.early[t]?'\u26A0 '+s.names[t]+' buzzed early':'\u2716 '+s.names[t])+' \u2013 locked out');
@@ -1961,6 +1985,7 @@ async function poll(){if(busy)return;busy=true;
   if(r.status===403||r.status===429){busy=false;askRoom(room?'New game! Type the new room code from the screen.':'');return}
   apply(await r.json());fails=0;$('net').textContent=''}
  catch(e){if(++fails>5)$('net').textContent='Can\'t reach the game. Same Wi-Fi as the laptop?'}busy=false}
+function mmss(n){return n>=60?Math.floor(n/60)+':'+String(n%60).padStart(2,'0'):n+'s'}
 setInterval(poll,200);poll();
 function apply(s){S=s;render()}
 function render(){
@@ -1979,6 +2004,7 @@ function render(){
  if(wrt){$('btn').style.display='none';$('fin').style.display='none';$('cl').style.display='none';const w=s.write;
   $('wclue').textContent=w.clue;$('wf').style.display=w.shown?'none':'block';
   $('wmsg').textContent=w.shown?'Your answers are on the screen!':(w.text===null?'Write as many as you can ('+w.n+' answers). One phone per patrol.':'\u2714 Sent! You can change them and send again until the host shows them.');
+  if(s.timer!==null&&s.timer!==undefined){const left=Math.ceil(s.timer);$('wmsg').textContent=(left>0?'\u23F1 '+mmss(left)+' \u2013 ':'\u23F0 TIME\u2019S UP! \u2013 ')+$('wmsg').textContent}
   $('wsent').style.display=w.text?'block':'none';$('wsent').textContent=w.text||'';
   if(st!==last){vib(80);last=st}return}
  $('btn').style.display=(fin||cl)?'none':'flex';$('fin').style.display=fin?'flex':'none';$('cl').style.display=cl?'flex':'none';
@@ -1995,8 +2021,8 @@ function render(){
  const b=$('btn');b.className=st+(b.classList.contains('flash')?' flash':'');
  $('big').textContent=TXT[st][0];
  let sub=TXT[st][1].replace('#OTHER',s.other).replace('#DD',s.dd_name||'A patrol');
- if(s.timer!==null&&s.timer!==undefined){const left=Math.ceil(s.timer);sub=left>0?(sub+'  \u23F1 '+left+'s'):'\u23F0 TIME\u2019S UP!';
-  if(st==='first'&&left!==tick){if(left>0&&left<=3)vib(60);if(left===0)vib([400]);tick=left}}else tick=-1;
+ if(s.timer!==null&&s.timer!==undefined){const left=Math.ceil(s.timer);sub=left>0?(sub+'  \u23F1 '+mmss(left)):'\u23F0 TIME\u2019S UP!';
+  if((st==='first'||st==='tie'||(st==='dd'&&s.dd_name===s.names[team]))&&left!==tick){if(left>0&&left<=3)vib(60);if(left===0)vib([400]);tick=left}}else tick=-1;
  $('sub').textContent=sub;
 }
 function renderF(f){
