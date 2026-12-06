@@ -62,6 +62,10 @@ try:   # seconds to write down answers on a write-it-down question, from the mom
     WRITE_SECS = max(0, int(os.environ.get("WRITE_SECS") or 120))
 except ValueError:
     WRITE_SECS = 120
+try:   # seconds to answer Final Jeopardy once the clue is shown; 0 = no timer
+    FINAL_SECS = max(0, int(os.environ.get("FINAL_SECS") or 120))
+except ValueError:
+    FINAL_SECS = 120
 try:   # seconds to answer a Daily Double once its clue is shown; 0 = no timer
     DD_SECS = max(0, int(os.environ.get("DD_SECS") or 30))
 except ValueError:
@@ -784,6 +788,8 @@ def host_action(a, d):
                       "revealed": [False] * k, "judged": [None] * k, "count": [None] * k,
                       "delta": [0] * k, "show": False}
     elif a == "final_clue" and G["final"]:
+        if G["final"]["stage"] == "wager":
+            G["final"]["clue_at"] = time.time()   # Final clock starts when the clue appears
         G["final"]["stage"] = "clue"
     elif a == "final_reveal" and G["final"]:
         G["final"]["stage"] = "reveal"
@@ -852,6 +858,14 @@ def answer_timer():
     return round(max(0.0, ANSWER_SECS - (time.time() - b["at"])), 2)
 
 
+def final_timer():
+    """Seconds left to answer Final Jeopardy (FINAL_SECS from when the clue is shown), else None."""
+    f = G["final"]
+    if not FINAL_SECS or G["phase"] != "final" or not f or f["stage"] != "clue" or not f.get("clue_at"):
+        return None
+    return round(max(0.0, FINAL_SECS - (time.time() - f["clue_at"])), 2)
+
+
 def timer_total():
     q = G["q"]
     if not q:
@@ -881,7 +895,8 @@ def host_state():
         f = dict(G["final"])
         fq = G["final_q"]
         f.update(category=fq["category"], clue=fq["clue"], correct=fq["answer"], kind=fq["kind"],
-                 items=fq["items"], image=fq["image"], answer_image=fq["answer_image"])
+                 items=fq["items"], image=fq["image"], answer_image=fq["answer_image"],
+                 timer=final_timer(), timer_total=FINAL_SECS)
         out["final"] = f
     else:
         out["final"] = None
@@ -938,7 +953,7 @@ def phone_state(team, cid):
         s["final"] = {"stage": f["stage"], "category": G["final_q"]["category"],
                       "clue": G["final_q"]["clue"] if f["stage"] != "wager" else "",
                       "max": max(G["scores"][team], 0), "wager": f["wager"][team],
-                      "answer": f["answer"][team]}
+                      "answer": f["answer"][team], "timer": final_timer()}
     return s
 
 
@@ -1606,7 +1621,7 @@ function buildTeams(n){NT=n;
  placeMascot();
  ['qscore','qclose','qwrite','fcards'].forEach(id=>{if($(id))$(id).dataset.k=''});
 }
-let lastTick=-1,roomShown='',S=null,P=null,busy=false,AC=null,ddTeam=null,gridKey='',lastCheer=null,qKey='',cnt=[null,null],fcnt=[0,0];
+let finTick=-1,lastTick=-1,roomShown='',S=null,P=null,busy=false,AC=null,ddTeam=null,gridKey='',lastCheer=null,qKey='',cnt=[null,null],fcnt=[0,0];
 const $=id=>document.getElementById(id);
 let askDone=null;
 function ask(msg,opts){opts=opts||{};return new Promise(res=>{if(askDone)askDone(null);
@@ -1815,6 +1830,8 @@ function renderF(){
  const s=S,f=s.final;
  $('fcat').textContent='Category: '+f.category;
  $('fmsg').textContent=f.stage==='wager'?'Each patrol: enter your WAGER on your phone (0 up to your score).':f.stage==='clue'?'Type your answer on your phone!':'';
+ if(f.timer!==null&&f.timer!==undefined){const left=Math.ceil(f.timer);$('fmsg').textContent+=left>0?'  \u23F1 '+mmss(left):'  \u23F0 TIME\u2019S UP!';
+  if(left!==finTick){if(left>0&&left<=3)tone(880,.08,'sine',.2);if(left===0&&finTick>0)SND.timeup();finTick=left}}else finTick=-1;
  $('fclue').textContent=f.stage==='wager'?'':f.clue;$('fclue').style.fontSize=f.stage==='reveal'?'3.4vh':'';
  const fi=(f.stage!=='wager'&&f.image)||(f.show&&f.answer_image)||'';
  $('fimg').style.display=fi&&f.stage!=='reveal'?'block':'none';if(fi&&$('fimg').dataset.src!==fi){$('fimg').dataset.src=fi;$('fimg').src='/img/'+encodeURIComponent(fi)}
@@ -2045,6 +2062,7 @@ function renderF(f){
  if(f.stage==='wager')m=(f.wager===null?'Wager 0 to $'+f.max+' (talk it over with your patrol!)':'Wager locked in: $'+f.wager+'. You can change it until the clue appears.');
  else if(f.stage==='clue')m=f.answer===null?'Type your answer and send it!':'Answer sent: "'+f.answer+'" (you can change it)';
  else m='Answers are locked. Watch the screen!';
+ if(f.timer!==null&&f.timer!==undefined){const left=Math.ceil(f.timer);m=(left>0?'\u23F1 '+mmss(left)+' \u2013 ':'\u23F0 TIME\u2019S UP! \u2013 ')+m}
  $('fmsg').textContent=m;$('wager').placeholder='0 to '+f.max;
 }
 async function post(url,body){try{const r=await fetch(url.replace(/^\//,''),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({team:team,cid:cid,room:room},body))});

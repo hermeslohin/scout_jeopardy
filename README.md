@@ -185,7 +185,8 @@ This star sits almost exactly above the North Pole | Polaris (the North Star)
 - **Buzz questions:** buzzers are **open right away**, and phones say **BUZZ NOW!** The first team to tap locks out the other team.
   - **6-second answer clock:** after a team buzzes in, the board and their phone count down from 6. At zero the board shows **TIME'S UP!** with a sound, and you still decide Correct or Wrong.
   - **Daily Double: 30 seconds** to answer, starting when the clue is shown (after the wager). A tie-it Daily Double gets the 2-minute knot clock instead.
-  - Closest-wins and Final questions have no clock.
+  - **Final Jeopardy: 2 minutes** to answer, starting when you show the clue (after wagers). It stops when you reveal.
+  - Closest-wins questions have no clock.
   - **✔ Correct:** the team gets the points and picks next. Scoutbot dances.
   - **✘ Wrong:** the team loses the points, and buzzing reopens for the other team.
   - **Show answer** reveals the answer. **Back to board** closes the clue, and **Put tile back** closes it without using it up.
@@ -244,6 +245,7 @@ Run `./deploy.sh` again after you change `jeopardy.py` or the host key.
 | `ANSWER_SECS` | seconds to answer after buzzing in (`0` = no clock) | `6` |
 | `DD_SECS` | seconds to answer a Daily Double once the clue is shown (`0` = no clock) | `30` |
 | `WRITE_SECS` | seconds to write answers on a write-it-down question, from the moment it opens (`0` = no clock) | `120` |
+| `FINAL_SECS` | seconds to answer Final Jeopardy once the clue is shown (`0` = no clock) | `120` |
 | `TIE_SECS` | seconds to tie the knot on a tie-it question, from the moment it opens (`0` = no clock) | `120` |
 
 > Never commit `jeopardy.env` or the host key file. Both are already listed in `.gitignore`.
